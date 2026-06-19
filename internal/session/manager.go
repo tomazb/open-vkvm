@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -123,8 +124,14 @@ func (m *Manager) Create(ctx context.Context, inv inventory.HostInventory, req R
 	}
 	meta := Metadata{ID: id, Status: StatusRunning, CreatedAt: spec.CreatedAt, ExpiresAt: spec.ExpiresAt, PID: handle.PID, LogPath: spec.LogPath, VNC: spec.VNC, Web: spec.Web, Spec: spec}
 	if err := m.store.Save(meta); err != nil {
-		_ = m.runner.Stop(ctx, id)
-		return Metadata{}, err
+		saveErr := fmt.Errorf("save session metadata: %w", err)
+		if stopErr := m.runner.Stop(ctx, id); stopErr != nil {
+			return Metadata{}, errors.Join(
+				saveErr,
+				fmt.Errorf("stop started session after save failure: %w", stopErr),
+			)
+		}
+		return Metadata{}, saveErr
 	}
 	if err := m.config.Audit.Write(audit.Event{
 		Time:      now,
@@ -175,14 +182,17 @@ func (m *Manager) Expire(ctx context.Context) error {
 		return err
 	}
 	now := m.config.Now()
+	var errs []error
 	for _, meta := range sessions {
 		if meta.Status == StatusRunning && !meta.ExpiresAt.After(now) {
 			if err := m.runner.Stop(ctx, meta.ID); err != nil {
-				return err
+				errs = append(errs, fmt.Errorf("expire session %s: stop runner: %w", meta.ID, err))
+				continue
 			}
 			meta.Status = StatusExpired
 			if err := m.store.Save(meta); err != nil {
-				return err
+				errs = append(errs, fmt.Errorf("expire session %s: save metadata: %w", meta.ID, err))
+				continue
 			}
 			if err := m.config.Audit.Write(audit.Event{
 				Time:      now,
@@ -190,11 +200,11 @@ func (m *Manager) Expire(ctx context.Context) error {
 				SessionID: meta.ID,
 				Message:   "session expired",
 			}); err != nil {
-				return err
+				errs = append(errs, fmt.Errorf("expire session %s: write audit event: %w", meta.ID, err))
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func randomHex(reader io.Reader, bytesLen int) (string, error) {

@@ -13,9 +13,15 @@ import (
 )
 
 type fakeRunner struct {
-	started []session.Spec
-	stopped []string
-	stopErr error
+	started     []session.Spec
+	stopped     []string
+	stopErr     error
+	stopErrByID map[string]error
+}
+
+type failingSaveStore struct {
+	session.Store
+	err error
 }
 
 type recordingAudit struct {
@@ -35,7 +41,16 @@ func (r *fakeRunner) Start(ctx context.Context, spec session.Spec) (session.RunH
 
 func (r *fakeRunner) Stop(ctx context.Context, id string) error {
 	r.stopped = append(r.stopped, id)
+	if r.stopErrByID != nil {
+		if err, ok := r.stopErrByID[id]; ok {
+			return err
+		}
+	}
 	return r.stopErr
+}
+
+func (s *failingSaveStore) Save(meta session.Metadata) error {
+	return s.err
 }
 
 func TestManagerCreateDefaultsReadOnlyAndGeneratesCredentials(t *testing.T) {
@@ -101,7 +116,8 @@ func TestManagerExpireStopsExpiredSessions(t *testing.T) {
 
 func TestManagerExpireReturnsStopErrorAndKeepsRunningState(t *testing.T) {
 	store := session.NewFileStore(t.TempDir())
-	runner := &fakeRunner{stopErr: errors.New("stop failed")}
+	stopErr := errors.New("stop failed")
+	runner := &fakeRunner{stopErr: stopErr}
 	manager := session.NewManager(store, runner, session.ManagerConfig{Now: fixedNow})
 	expired := session.Metadata{
 		ID:        "sess-expired",
@@ -114,7 +130,7 @@ func TestManagerExpireReturnsStopErrorAndKeepsRunningState(t *testing.T) {
 	}
 
 	err := manager.Expire(context.Background())
-	if err == nil || err.Error() != "stop failed" {
+	if !errors.Is(err, stopErr) {
 		t.Fatalf("Expire error = %v, want stop failed", err)
 	}
 	got, loadErr := store.Load("sess-expired")
@@ -155,6 +171,34 @@ func TestManagerCreateReturnsAuditFailureAfterPersistingState(t *testing.T) {
 	}
 }
 
+func TestManagerCreateReturnsSaveAndStopFailures(t *testing.T) {
+	baseStore := session.NewFileStore(t.TempDir())
+	store := &failingSaveStore{Store: baseStore, err: errors.New("save failed")}
+	runner := &fakeRunner{stopErr: errors.New("stop failed")}
+	manager := session.NewManager(store, runner, session.ManagerConfig{Now: fixedNow, CheckRescueImage: checkRescueOK})
+	inv := inventory.HostInventory{KVMAvailable: true, QEMUPath: "/usr/bin/qemu-system-x86_64", Disks: []inventory.Disk{{Path: "/dev/sdb", Type: "disk"}}}
+
+	_, err := manager.Create(context.Background(), inv, session.Request{
+		RescueImage: "/tmp/rescue.iso",
+		Disks:       []session.DiskRequest{{Path: "/dev/sdb"}},
+		Console:     session.ConsoleBoth,
+		Network:     session.NetworkUser,
+		TTLSeconds:  900,
+	})
+	if err == nil {
+		t.Fatal("Create error = nil, want combined save and stop failure")
+	}
+	if !errors.Is(err, store.err) {
+		t.Fatalf("Create error = %v, want save failure", err)
+	}
+	if !errors.Is(err, runner.stopErr) {
+		t.Fatalf("Create error = %v, want stop failure", err)
+	}
+	if len(runner.stopped) != 1 {
+		t.Fatalf("runner stopped = %#v, want one cleanup stop", runner.stopped)
+	}
+}
+
 func TestManagerStopReturnsAuditFailureAfterPersistingState(t *testing.T) {
 	store := session.NewFileStore(t.TempDir())
 	audits := &recordingAudit{err: errors.New("audit failed")}
@@ -183,7 +227,8 @@ func TestManagerStopReturnsAuditFailureAfterPersistingState(t *testing.T) {
 func TestManagerExpireReturnsAuditFailureAfterPersistingState(t *testing.T) {
 	store := session.NewFileStore(t.TempDir())
 	runner := &fakeRunner{}
-	audits := &recordingAudit{err: errors.New("audit failed")}
+	auditErr := errors.New("audit failed")
+	audits := &recordingAudit{err: auditErr}
 	manager := session.NewManager(store, runner, session.ManagerConfig{Now: fixedNow, Audit: audits})
 	expired := session.Metadata{
 		ID:        "sess-expired",
@@ -196,7 +241,7 @@ func TestManagerExpireReturnsAuditFailureAfterPersistingState(t *testing.T) {
 	}
 
 	err := manager.Expire(context.Background())
-	if err == nil || err.Error() != "audit failed" {
+	if !errors.Is(err, auditErr) {
 		t.Fatalf("Expire error = %v, want audit failed", err)
 	}
 	saved, loadErr := store.Load("sess-expired")
@@ -205,6 +250,53 @@ func TestManagerExpireReturnsAuditFailureAfterPersistingState(t *testing.T) {
 	}
 	if saved.Status != session.StatusExpired {
 		t.Fatalf("saved status = %s, want expired", saved.Status)
+	}
+}
+
+func TestManagerExpireContinuesAfterFailureAndReturnsAggregateError(t *testing.T) {
+	store := session.NewFileStore(t.TempDir())
+	stopErr := errors.New("stop failed")
+	runner := &fakeRunner{stopErrByID: map[string]error{"sess-expired-1": stopErr}}
+	manager := session.NewManager(store, runner, session.ManagerConfig{Now: fixedNow})
+	first := session.Metadata{
+		ID:        "sess-expired-1",
+		Status:    session.StatusRunning,
+		CreatedAt: fixedNow().Add(-3 * time.Hour),
+		ExpiresAt: fixedNow().Add(-2 * time.Hour),
+	}
+	second := session.Metadata{
+		ID:        "sess-expired-2",
+		Status:    session.StatusRunning,
+		CreatedAt: fixedNow().Add(-2 * time.Hour),
+		ExpiresAt: fixedNow().Add(-1 * time.Hour),
+	}
+	if err := store.Save(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(second); err != nil {
+		t.Fatal(err)
+	}
+
+	err := manager.Expire(context.Background())
+	if err == nil {
+		t.Fatal("Expire error = nil, want aggregated failure")
+	}
+	if !errors.Is(err, stopErr) {
+		t.Fatalf("Expire error = %v, want stop failure", err)
+	}
+	gotFirst, loadErr := store.Load(first.ID)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if gotFirst.Status != session.StatusRunning {
+		t.Fatalf("first status = %s, want running", gotFirst.Status)
+	}
+	gotSecond, loadErr := store.Load(second.ID)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if gotSecond.Status != session.StatusExpired {
+		t.Fatalf("second status = %s, want expired", gotSecond.Status)
 	}
 }
 
