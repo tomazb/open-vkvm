@@ -1,6 +1,9 @@
 package inventory
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 type lsblkDocument struct {
 	BlockDevices []lsblkDevice `json:"blockdevices"`
@@ -60,9 +63,9 @@ func convertDevice(dev lsblkDevice, parent string) Disk {
 
 func isHolderDeviceType(deviceType string) bool {
 	switch deviceType {
-	case "crypt", "lvm", "raid", "md", "dm", "mpath":
+	case "crypt", "lvm", "md", "dm", "mpath":
 		return true
 	default:
-		return false
+		return strings.HasPrefix(deviceType, "raid")
 	}
 }
