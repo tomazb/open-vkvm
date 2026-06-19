@@ -1,0 +1,26 @@
+{
+  "blockdevices": [
+    {
+      "name": "sda",
+      "path": "/dev/sda",
+      "type": "disk",
+      "size": 10737418240,
+      "ro": false,
+      "rm": false,
+      "children": [
+        {
+          "name": "sda1",
+          "path": "/dev/sda1",
+          "type": "part",
+          "size": 10736369664,
+          "ro": false,
+          "rm": false,
+          "mountpoint": "/",
+          "fstype": "ext4",
+          "uuid": "root-uuid",
+          "label": "rootfs"
+        }
+      ]
+    }
+  ]
+}
