@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type Store interface {
@@ -30,11 +31,19 @@ func (s *FileStore) Save(meta Metadata) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path(meta.ID), raw, 0o600)
+	path, err := s.path(meta.ID)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, raw, 0o600)
 }
 
 func (s *FileStore) Load(id string) (Metadata, error) {
-	raw, err := os.ReadFile(s.path(id))
+	path, err := s.path(id)
+	if err != nil {
+		return Metadata{}, err
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return Metadata{}, err
 	}
@@ -69,13 +78,33 @@ func (s *FileStore) List() ([]Metadata, error) {
 }
 
 func (s *FileStore) Delete(id string) error {
-	err := os.Remove(s.path(id))
+	path, err := s.path(id)
+	if err != nil {
+		return err
+	}
+	err = os.Remove(path)
 	if os.IsNotExist(err) {
 		return nil
 	}
 	return err
 }
 
-func (s *FileStore) path(id string) string {
-	return filepath.Join(s.root, fmt.Sprintf("%s.json", id))
+func (s *FileStore) path(id string) (string, error) {
+	if err := validateSessionID(id); err != nil {
+		return "", err
+	}
+	return filepath.Join(s.root, fmt.Sprintf("%s.json", id)), nil
+}
+
+func validateSessionID(id string) error {
+	if id == "" {
+		return fmt.Errorf("session ID is required")
+	}
+	if filepath.Base(id) != id || id == "." || id == ".." {
+		return fmt.Errorf("invalid session ID %q", id)
+	}
+	if strings.ContainsRune(id, filepath.Separator) || strings.ContainsRune(id, '\\') {
+		return fmt.Errorf("invalid session ID %q", id)
+	}
+	return nil
 }

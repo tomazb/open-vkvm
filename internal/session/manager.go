@@ -28,6 +28,7 @@ type ManagerConfig struct {
 	Audit            audit.Writer
 	CheckRescueImage func(string) error
 	LogDir           string
+	RandomReader     io.Reader
 }
 
 type Manager struct {
@@ -61,6 +62,9 @@ func NewManager(store Store, runner Runner, config ManagerConfig) *Manager {
 	if config.LogDir == "" {
 		config.LogDir = "/run/open-vkvm/logs"
 	}
+	if config.RandomReader == nil {
+		config.RandomReader = rand.Reader
+	}
 	return &Manager{store: store, runner: runner, config: config}
 }
 
@@ -88,9 +92,19 @@ func (m *Manager) Create(ctx context.Context, inv inventory.HostInventory, req R
 		return Metadata{}, err
 	}
 	now := m.config.Now()
-	id := "sess-" + randomHex(8)
-	vncPassword := randomHex(12)
-	webToken := randomHex(24)
+	idSuffix, err := randomHex(m.config.RandomReader, 8)
+	if err != nil {
+		return Metadata{}, fmt.Errorf("generate session id: %w", err)
+	}
+	vncPassword, err := randomHex(m.config.RandomReader, 12)
+	if err != nil {
+		return Metadata{}, fmt.Errorf("generate VNC password: %w", err)
+	}
+	webToken, err := randomHex(m.config.RandomReader, 24)
+	if err != nil {
+		return Metadata{}, fmt.Errorf("generate web token: %w", err)
+	}
+	id := "sess-" + idSuffix
 	spec := Spec{
 		ID:          id,
 		RescueImage: req.RescueImage,
@@ -112,7 +126,7 @@ func (m *Manager) Create(ctx context.Context, inv inventory.HostInventory, req R
 		_ = m.runner.Stop(ctx, id)
 		return Metadata{}, err
 	}
-	_ = m.config.Audit.Write(audit.Event{
+	if err := m.config.Audit.Write(audit.Event{
 		Time:      now,
 		Type:      "session.start",
 		SessionID: id,
@@ -122,7 +136,9 @@ func (m *Manager) Create(ctx context.Context, inv inventory.HostInventory, req R
 			"console":     string(req.Console),
 			"network":     string(req.Network),
 		},
-	})
+	}); err != nil {
+		return meta, err
+	}
 	return meta, nil
 }
 
@@ -142,12 +158,14 @@ func (m *Manager) Stop(ctx context.Context, id string) (Metadata, error) {
 	if err := m.store.Save(meta); err != nil {
 		return Metadata{}, err
 	}
-	_ = m.config.Audit.Write(audit.Event{
+	if err := m.config.Audit.Write(audit.Event{
 		Time:      m.config.Now(),
 		Type:      "session.stop",
 		SessionID: id,
 		Message:   "session stopped",
-	})
+	}); err != nil {
+		return meta, err
+	}
 	return meta, nil
 }
 
@@ -159,26 +177,30 @@ func (m *Manager) Expire(ctx context.Context) error {
 	now := m.config.Now()
 	for _, meta := range sessions {
 		if meta.Status == StatusRunning && !meta.ExpiresAt.After(now) {
-			_ = m.runner.Stop(ctx, meta.ID)
+			if err := m.runner.Stop(ctx, meta.ID); err != nil {
+				return err
+			}
 			meta.Status = StatusExpired
 			if err := m.store.Save(meta); err != nil {
 				return err
 			}
-			_ = m.config.Audit.Write(audit.Event{
+			if err := m.config.Audit.Write(audit.Event{
 				Time:      now,
 				Type:      "session.expire",
 				SessionID: meta.ID,
 				Message:   "session expired",
-			})
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-func randomHex(bytesLen int) string {
+func randomHex(reader io.Reader, bytesLen int) (string, error) {
 	b := make([]byte, bytesLen)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
+	if _, err := io.ReadFull(reader, b); err != nil {
+		return "", err
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b), nil
 }

@@ -1,6 +1,8 @@
 package session_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -25,5 +27,40 @@ func TestFileStoreSavesAndLoadsMetadata(t *testing.T) {
 	}
 	if got.ID != "sess-1" || got.VNC.Port != 5901 {
 		t.Fatalf("loaded metadata = %#v", got)
+	}
+}
+
+func TestFileStoreRejectsUnsafeIDs(t *testing.T) {
+	root := t.TempDir()
+	store := session.NewFileStore(root)
+	meta := session.Metadata{ID: "../escape", Status: session.StatusRunning}
+
+	if err := store.Save(meta); err == nil {
+		t.Fatal("Save with traversal ID succeeded, want error")
+	}
+	if _, err := store.Load("../escape"); err == nil {
+		t.Fatal("Load with traversal ID succeeded, want error")
+	}
+	if err := store.Delete("../escape"); err == nil {
+		t.Fatal("Delete with traversal ID succeeded, want error")
+	}
+
+	absoluteID := "/tmp/escape"
+	meta.ID = absoluteID
+	if err := store.Save(meta); err == nil {
+		t.Fatal("Save with absolute ID succeeded, want error")
+	}
+	if _, err := store.Load(absoluteID); err == nil {
+		t.Fatal("Load with absolute ID succeeded, want error")
+	}
+	if err := store.Delete(absoluteID); err == nil {
+		t.Fatal("Delete with absolute ID succeeded, want error")
+	}
+
+	if _, err := os.Stat(filepath.Join(filepath.Dir(root), "escape.json")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected escaped file state: %v", err)
+	}
+	if _, err := os.Stat("/tmp/escape.json"); !os.IsNotExist(err) {
+		t.Fatalf("unexpected absolute escaped file state: %v", err)
 	}
 }
