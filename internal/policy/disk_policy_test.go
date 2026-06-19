@@ -1,6 +1,7 @@
 package policy_test
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -49,6 +50,25 @@ func TestValidateDiskRequestsRejectsWritableParentWithActiveChild(t *testing.T) 
 	}
 	if !strings.Contains(err.Error(), "/dev/sda1") || !strings.Contains(err.Error(), "rescue takeover") {
 		t.Fatalf("error = %q, want active child path and rescue takeover guidance", err.Error())
+	}
+}
+
+func TestValidateDiskRequestsAllowsWritableParentWithPlainPartitionChild(t *testing.T) {
+	raw, err := os.ReadFile("../inventory/testdata/lsblk/partition.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disks, err := inventory.ParseLSBLKJSON(raw)
+	if err != nil {
+		t.Fatalf("ParseLSBLKJSON returned error: %v", err)
+	}
+
+	validated, err := policy.ValidateDiskRequests(inventory.HostInventory{Disks: disks}, []session.DiskRequest{{Path: "/dev/sdb", Mode: session.DiskWritable}})
+	if err != nil {
+		t.Fatalf("ValidateDiskRequests returned error: %v", err)
+	}
+	if validated[0].Mode != session.DiskWritable {
+		t.Fatalf("mode = %s, want writable", validated[0].Mode)
 	}
 }
 

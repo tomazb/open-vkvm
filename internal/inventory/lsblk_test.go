@@ -29,6 +29,22 @@ func TestParseLSBLKJSONMarksRootChild(t *testing.T) {
 	}
 }
 
+func TestParseLSBLKJSONDoesNotTreatPartitionsAsHolders(t *testing.T) {
+	raw, err := os.ReadFile("testdata/lsblk/partition.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	disks, err := inventory.ParseLSBLKJSON(raw)
+	if err != nil {
+		t.Fatalf("ParseLSBLKJSON returned error: %v", err)
+	}
+	part := disks[0].Children[0]
+	if len(part.Holders) != 0 {
+		t.Fatalf("holders = %#v, want none for plain partition child", part.Holders)
+	}
+}
+
 func TestParseLSBLKJSONTracksHolderRelationship(t *testing.T) {
 	raw, err := os.ReadFile("testdata/lsblk/holders.json")
 	if err != nil {

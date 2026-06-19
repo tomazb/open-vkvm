@@ -51,7 +51,18 @@ func convertDevice(dev lsblkDevice, parent string) Disk {
 	for _, child := range dev.Children {
 		converted := convertDevice(child, dev.Path)
 		disk.Children = append(disk.Children, converted)
-		disk.Holders = append(disk.Holders, converted.Path)
+		if isHolderDeviceType(converted.Type) {
+			disk.Holders = append(disk.Holders, converted.Path)
+		}
 	}
 	return disk
+}
+
+func isHolderDeviceType(deviceType string) bool {
+	switch deviceType {
+	case "crypt", "lvm", "raid", "md", "dm", "mpath":
+		return true
+	default:
+		return false
+	}
 }
