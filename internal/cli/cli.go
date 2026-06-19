@@ -104,10 +104,16 @@ func (a *App) create(ctx context.Context, args []string) int {
 
 	rescueImage := fs.String("rescue-image", "", "rescue ISO path")
 	ttl := fs.Int("ttl", 3600, "session TTL seconds")
-	var disks diskFlags
-	fs.Var(&disks, "disk", "disk path; repeat for multiple disks")
+	var readOnlyDisks diskFlags
+	var writableDisks diskFlags
+	fs.Var(&readOnlyDisks, "disk", "disk path; repeat for multiple disks")
+	fs.Var(&writableDisks, "writable-disk", "writable disk path; repeat for multiple disks")
 
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(a.stderr, "unexpected trailing arguments: %s\n", strings.Join(fs.Args(), " "))
 		return 2
 	}
 
@@ -117,8 +123,11 @@ func (a *App) create(ctx context.Context, args []string) int {
 		Console:     session.ConsoleBoth,
 		Network:     session.NetworkUser,
 	}
-	for _, disk := range disks {
+	for _, disk := range readOnlyDisks {
 		req.Disks = append(req.Disks, session.DiskRequest{Path: disk, Mode: session.DiskReadOnly})
+	}
+	for _, disk := range writableDisks {
+		req.Disks = append(req.Disks, session.DiskRequest{Path: disk, Mode: session.DiskWritable})
 	}
 
 	meta, err := a.client.CreateSession(ctx, req)
