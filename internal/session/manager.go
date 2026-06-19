@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-vkvm/open-vkvm/internal/audit"
 	"github.com/open-vkvm/open-vkvm/internal/inventory"
+	"github.com/open-vkvm/open-vkvm/internal/policy"
 )
 
 type Runner interface {
@@ -82,7 +83,7 @@ func (m *Manager) Create(ctx context.Context, inv inventory.HostInventory, req R
 	if req.Network == "" {
 		req.Network = NetworkUser
 	}
-	disks, err := validateDiskRequests(inv, req.Disks)
+	disks, err := policy.ValidateDiskRequests(inv, req.Disks)
 	if err != nil {
 		return Metadata{}, err
 	}
@@ -180,96 +181,4 @@ func randomHex(bytesLen int) string {
 		panic(err)
 	}
 	return hex.EncodeToString(b)
-}
-
-func validateDiskRequests(inv inventory.HostInventory, reqs []DiskRequest) ([]ValidatedDisk, error) {
-	disksByPath := map[string]inventory.Disk{}
-	for _, disk := range inv.Disks {
-		flattenDisk(disksByPath, disk)
-	}
-
-	validated := make([]ValidatedDisk, 0, len(reqs))
-	for _, req := range reqs {
-		disk, ok := disksByPath[req.Path]
-		if !ok {
-			return nil, fmt.Errorf("disk %s was not found in host inventory", req.Path)
-		}
-		mode := req.Mode
-		if mode == "" {
-			mode = DiskReadOnly
-		}
-		if mode != DiskReadOnly && mode != DiskWritable {
-			return nil, fmt.Errorf("disk %s requested unsupported mode %q", req.Path, req.Mode)
-		}
-		if mode == DiskWritable {
-			if err := validateWritable(disksByPath, disk); err != nil {
-				return nil, err
-			}
-		}
-		validated = append(validated, ValidatedDisk{Path: disk.Path, Mode: mode})
-	}
-	return validated, nil
-}
-
-func flattenDisk(out map[string]inventory.Disk, disk inventory.Disk) {
-	out[disk.Path] = disk
-	for _, child := range disk.Children {
-		flattenDisk(out, child)
-	}
-}
-
-func validateWritable(disksByPath map[string]inventory.Disk, disk inventory.Disk) error {
-	root, err := writableTreeRoot(disksByPath, disk)
-	if err != nil {
-		return err
-	}
-	return validateWritableTree(root)
-}
-
-func writableTreeRoot(disksByPath map[string]inventory.Disk, disk inventory.Disk) (inventory.Disk, error) {
-	current := disk
-	seen := map[string]struct{}{current.Path: {}}
-	for current.Parent != "" {
-		parent, ok := disksByPath[current.Parent]
-		if !ok {
-			return inventory.Disk{}, fmt.Errorf("disk %s has unknown parent %s", current.Path, current.Parent)
-		}
-		if _, ok := seen[parent.Path]; ok {
-			return inventory.Disk{}, fmt.Errorf("disk %s has a cycle in its ancestry at %s", disk.Path, parent.Path)
-		}
-		seen[parent.Path] = struct{}{}
-		current = parent
-	}
-	return current, nil
-}
-
-func validateWritableTree(disk inventory.Disk) error {
-	if err := validateWritableNode(disk); err != nil {
-		return err
-	}
-	for _, child := range disk.Children {
-		if err := validateWritableTree(child); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func validateWritableNode(disk inventory.Disk) error {
-	if disk.ReadOnly {
-		return fmt.Errorf("disk %s is read-only and cannot be attached writable", disk.Path)
-	}
-	if disk.IsRoot || disk.Mountpoint == "/" {
-		return fmt.Errorf("disk %s is the active root disk; use rescue takeover for writable root-disk repair", disk.Path)
-	}
-	if disk.Mountpoint != "" {
-		return fmt.Errorf("disk %s is mounted at %s and cannot be attached writable", disk.Path, disk.Mountpoint)
-	}
-	if disk.IsSwap || disk.FSType == "swap" {
-		return fmt.Errorf("disk %s is active swap and cannot be attached writable", disk.Path)
-	}
-	if len(disk.Holders) > 0 {
-		return fmt.Errorf("disk %s has active holders %v and cannot be attached writable", disk.Path, disk.Holders)
-	}
-	return nil
 }

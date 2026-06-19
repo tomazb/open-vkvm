@@ -1,23 +1,21 @@
 package session
 
-import "time"
+import (
+	"time"
 
-type DiskMode string
-
-const (
-	DiskReadOnly DiskMode = "read-only"
-	DiskWritable DiskMode = "writable"
+	"github.com/open-vkvm/open-vkvm/internal/disk"
 )
 
-type DiskRequest struct {
-	Path string   `json:"path"`
-	Mode DiskMode `json:"mode"`
-}
+type DiskMode = disk.Mode
 
-type ValidatedDisk struct {
-	Path string   `json:"path"`
-	Mode DiskMode `json:"mode"`
-}
+const (
+	DiskReadOnly = disk.ReadOnly
+	DiskWritable = disk.Writable
+)
+
+type DiskRequest = disk.Request
+
+type ValidatedDisk = disk.Validated
 
 type ConsoleMode string
 

@@ -3,35 +3,35 @@ package policy
 import (
 	"fmt"
 
+	"github.com/open-vkvm/open-vkvm/internal/disk"
 	"github.com/open-vkvm/open-vkvm/internal/inventory"
-	"github.com/open-vkvm/open-vkvm/internal/session"
 )
 
-func ValidateDiskRequests(inv inventory.HostInventory, reqs []session.DiskRequest) ([]session.ValidatedDisk, error) {
+func ValidateDiskRequests(inv inventory.HostInventory, reqs []disk.Request) ([]disk.Validated, error) {
 	disksByPath := map[string]inventory.Disk{}
 	for _, disk := range inv.Disks {
 		flattenDisk(disksByPath, disk)
 	}
 
-	validated := make([]session.ValidatedDisk, 0, len(reqs))
+	validated := make([]disk.Validated, 0, len(reqs))
 	for _, req := range reqs {
-		disk, ok := disksByPath[req.Path]
+		hostDisk, ok := disksByPath[req.Path]
 		if !ok {
 			return nil, fmt.Errorf("disk %s was not found in host inventory", req.Path)
 		}
 		mode := req.Mode
 		if mode == "" {
-			mode = session.DiskReadOnly
+			mode = disk.ReadOnly
 		}
-		if mode != session.DiskReadOnly && mode != session.DiskWritable {
+		if mode != disk.ReadOnly && mode != disk.Writable {
 			return nil, fmt.Errorf("disk %s requested unsupported mode %q", req.Path, req.Mode)
 		}
-		if mode == session.DiskWritable {
-			if err := validateWritable(disksByPath, disk); err != nil {
+		if mode == disk.Writable {
+			if err := validateWritable(disksByPath, hostDisk); err != nil {
 				return nil, err
 			}
 		}
-		validated = append(validated, session.ValidatedDisk{Path: disk.Path, Mode: mode})
+		validated = append(validated, disk.Validated{Path: hostDisk.Path, Mode: mode})
 	}
 	return validated, nil
 }
