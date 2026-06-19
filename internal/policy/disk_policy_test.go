@@ -1,0 +1,48 @@
+package policy_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/open-vkvm/open-vkvm/internal/inventory"
+	"github.com/open-vkvm/open-vkvm/internal/policy"
+	"github.com/open-vkvm/open-vkvm/internal/session"
+)
+
+func TestValidateDiskRequestsDefaultsEmptyModeToReadOnly(t *testing.T) {
+	inv := inventory.HostInventory{Disks: []inventory.Disk{{Path: "/dev/sdb", Type: "disk"}}}
+	disks, err := policy.ValidateDiskRequests(inv, []session.DiskRequest{{Path: "/dev/sdb"}})
+	if err != nil {
+		t.Fatalf("ValidateDiskRequests returned error: %v", err)
+	}
+	if disks[0].Mode != session.DiskReadOnly {
+		t.Fatalf("mode = %s, want read-only", disks[0].Mode)
+	}
+}
+
+func TestValidateDiskRequestsRejectsWritableMountedRoot(t *testing.T) {
+	inv := inventory.HostInventory{Disks: []inventory.Disk{
+		{Path: "/dev/sda", Type: "disk", Children: []inventory.Disk{
+			{Path: "/dev/sda1", Type: "part", Mountpoint: "/", IsRoot: true},
+		}},
+	}}
+
+	_, err := policy.ValidateDiskRequests(inv, []session.DiskRequest{{Path: "/dev/sda1", Mode: session.DiskWritable}})
+	if err == nil {
+		t.Fatalf("expected error for writable mounted root")
+	}
+	if !strings.Contains(err.Error(), "rescue takeover") {
+		t.Fatalf("error = %q, want rescue takeover guidance", err.Error())
+	}
+}
+
+func TestValidateDiskRequestsAllowsWritableUnmountedNonRoot(t *testing.T) {
+	inv := inventory.HostInventory{Disks: []inventory.Disk{{Path: "/dev/sdb", Type: "disk"}}}
+	disks, err := policy.ValidateDiskRequests(inv, []session.DiskRequest{{Path: "/dev/sdb", Mode: session.DiskWritable}})
+	if err != nil {
+		t.Fatalf("ValidateDiskRequests returned error: %v", err)
+	}
+	if disks[0].Mode != session.DiskWritable {
+		t.Fatalf("mode = %s, want writable", disks[0].Mode)
+	}
+}

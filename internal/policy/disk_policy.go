@@ -1,0 +1,60 @@
+package policy
+
+import (
+	"fmt"
+
+	"github.com/open-vkvm/open-vkvm/internal/inventory"
+	"github.com/open-vkvm/open-vkvm/internal/session"
+)
+
+func ValidateDiskRequests(inv inventory.HostInventory, reqs []session.DiskRequest) ([]session.ValidatedDisk, error) {
+	disksByPath := map[string]inventory.Disk{}
+	for _, disk := range inv.Disks {
+		flattenDisk(disksByPath, disk)
+	}
+
+	validated := make([]session.ValidatedDisk, 0, len(reqs))
+	for _, req := range reqs {
+		disk, ok := disksByPath[req.Path]
+		if !ok {
+			return nil, fmt.Errorf("disk %s was not found in host inventory", req.Path)
+		}
+		mode := req.Mode
+		if mode == "" {
+			mode = session.DiskReadOnly
+		}
+		if mode != session.DiskReadOnly && mode != session.DiskWritable {
+			return nil, fmt.Errorf("disk %s requested unsupported mode %q", req.Path, req.Mode)
+		}
+		if mode == session.DiskWritable {
+			if err := validateWritable(disk); err != nil {
+				return nil, err
+			}
+		}
+		validated = append(validated, session.ValidatedDisk{Path: disk.Path, Mode: mode})
+	}
+	return validated, nil
+}
+
+func flattenDisk(out map[string]inventory.Disk, disk inventory.Disk) {
+	out[disk.Path] = disk
+	for _, child := range disk.Children {
+		flattenDisk(out, child)
+	}
+}
+
+func validateWritable(disk inventory.Disk) error {
+	if disk.IsRoot || disk.Mountpoint == "/" {
+		return fmt.Errorf("disk %s is the active root disk; use rescue takeover for writable root-disk repair", disk.Path)
+	}
+	if disk.Mountpoint != "" {
+		return fmt.Errorf("disk %s is mounted at %s and cannot be attached writable", disk.Path, disk.Mountpoint)
+	}
+	if disk.IsSwap || disk.FSType == "swap" {
+		return fmt.Errorf("disk %s is active swap and cannot be attached writable", disk.Path)
+	}
+	if len(disk.Holders) > 0 {
+		return fmt.Errorf("disk %s has active holders %v and cannot be attached writable", disk.Path, disk.Holders)
+	}
+	return nil
+}
