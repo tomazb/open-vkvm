@@ -27,3 +27,10 @@ Changes: Tightened `internal/inventory/lsblk.go` so only holder-like child types
 Tests run: `GOMODCACHE=/tmp/gomodcache GOCACHE=/tmp/gocache go test ./internal/inventory ./internal/policy` => `ok  	github.com/open-vkvm/open-vkvm/internal/inventory	(cached)` and `ok  	github.com/open-vkvm/open-vkvm/internal/policy	0.003s`  
 Concerns: None  
 Report path: `/home/tomaz/sources/open-vkvm/.worktrees/open-vkvm-local-mvp/.superpowers/sdd/task-3-report.md`
+
+Status: DONE  
+Commit: pending  
+Changes: Added a regression test proving `/dev/sda1` is rejected for writable attachment when its parent `/dev/sda` is marked read-only, and updated writable validation to walk `Parent` links upward through the flattened disk map so ancestor read-only, mounted root, swap, and holder state blocks child passthrough.  
+Tests run: `GOMODCACHE=/tmp/gomodcache GOCACHE=/tmp/gocache go test ./internal/policy` => `ok  	github.com/open-vkvm/open-vkvm/internal/policy	0.003s`  
+Concerns: None  
+Report path: `/home/tomaz/sources/open-vkvm/.worktrees/open-vkvm-local-mvp/.superpowers/sdd/task-3-report.md`

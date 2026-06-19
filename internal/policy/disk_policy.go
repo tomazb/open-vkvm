@@ -27,7 +27,7 @@ func ValidateDiskRequests(inv inventory.HostInventory, reqs []session.DiskReques
 			return nil, fmt.Errorf("disk %s requested unsupported mode %q", req.Path, req.Mode)
 		}
 		if mode == session.DiskWritable {
-			if err := validateWritable(disk); err != nil {
+			if err := validateWritable(disksByPath, disk); err != nil {
 				return nil, err
 			}
 		}
@@ -43,14 +43,37 @@ func flattenDisk(out map[string]inventory.Disk, disk inventory.Disk) {
 	}
 }
 
-func validateWritable(disk inventory.Disk) error {
+func validateWritable(disksByPath map[string]inventory.Disk, disk inventory.Disk) error {
+	if err := validateWritableAncestors(disksByPath, disk); err != nil {
+		return err
+	}
 	if err := validateWritableNode(disk); err != nil {
 		return err
 	}
 	for _, child := range disk.Children {
-		if err := validateWritable(child); err != nil {
+		if err := validateWritable(disksByPath, child); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func validateWritableAncestors(disksByPath map[string]inventory.Disk, disk inventory.Disk) error {
+	seen := map[string]struct{}{}
+	for parentPath := disk.Parent; parentPath != ""; {
+		if _, ok := seen[parentPath]; ok {
+			return fmt.Errorf("disk %s has a cycle in its ancestry at %s", disk.Path, parentPath)
+		}
+		seen[parentPath] = struct{}{}
+
+		parent, ok := disksByPath[parentPath]
+		if !ok {
+			return fmt.Errorf("disk %s has unknown parent %s", disk.Path, parentPath)
+		}
+		if err := validateWritableNode(parent); err != nil {
+			return err
+		}
+		parentPath = parent.Parent
 	}
 	return nil
 }

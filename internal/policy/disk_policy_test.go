@@ -37,6 +37,22 @@ func TestValidateDiskRequestsRejectsWritableMountedRoot(t *testing.T) {
 	}
 }
 
+func TestValidateDiskRequestsRejectsWritableChildOfReadOnlyParent(t *testing.T) {
+	inv := inventory.HostInventory{Disks: []inventory.Disk{
+		{Path: "/dev/sda", Type: "disk", ReadOnly: true, Children: []inventory.Disk{
+			{Path: "/dev/sda1", Type: "part", Parent: "/dev/sda"},
+		}},
+	}}
+
+	_, err := policy.ValidateDiskRequests(inv, []session.DiskRequest{{Path: "/dev/sda1", Mode: session.DiskWritable}})
+	if err == nil {
+		t.Fatalf("expected error for writable child of read-only parent")
+	}
+	if !strings.Contains(err.Error(), "/dev/sda") || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("error = %q, want read-only parent guidance", err.Error())
+	}
+}
+
 func TestValidateDiskRequestsRejectsWritableParentWithActiveChild(t *testing.T) {
 	inv := inventory.HostInventory{Disks: []inventory.Disk{
 		{Path: "/dev/sda", Type: "disk", Children: []inventory.Disk{
