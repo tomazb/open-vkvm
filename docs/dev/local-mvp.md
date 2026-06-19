@@ -15,10 +15,10 @@ Create a temporary loop-backed block device:
 
 ```bash
 truncate -s 128M /tmp/open-vkvm-test-disk.raw
-sudo losetup --find --show /tmp/open-vkvm-test-disk.raw
+LOOP_DEVICE="$(sudo losetup --find --show /tmp/open-vkvm-test-disk.raw)"
 ```
 
-Save the printed loop device path, such as `/dev/loop7`, for the session command.
+Use `$LOOP_DEVICE` in the session command below.
 
 ## Build
 
@@ -44,7 +44,7 @@ sudo ./open-vkvm --socket /run/open-vkvm/agent.sock inventory
 Use a known local rescue ISO path:
 
 ```bash
-sudo ./open-vkvm --socket /run/open-vkvm/agent.sock session create --rescue-image /path/to/rescue.iso --disk /dev/loop7 --ttl 300
+SESSION_ID="$(sudo ./open-vkvm --socket /run/open-vkvm/agent.sock session create --rescue-image /path/to/rescue.iso --disk "$LOOP_DEVICE" --ttl 300 | awk '/^Session: / { print $2 }')"
 ```
 
 Expected result:
@@ -58,8 +58,7 @@ Expected result:
 ## Cleanup
 
 ```bash
-SESSION_ID=sess-example
 sudo ./open-vkvm --socket /run/open-vkvm/agent.sock session stop "$SESSION_ID"
-sudo losetup --detach /dev/loop7
+sudo losetup --detach "$LOOP_DEVICE"
 rm -f /tmp/open-vkvm-test-disk.raw
 ```
