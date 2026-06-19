@@ -60,3 +60,15 @@ func TestBuildQEMUArgsUsesWritableOnlyWhenValidated(t *testing.T) {
 		t.Fatalf("writable disk args unexpectedly contain readonly=on: %q", joined)
 	}
 }
+
+func TestBuildQEMUArgsRejectsEmptyVNCPassword(t *testing.T) {
+	spec := session.Spec{
+		ID:          "sess-1",
+		RescueImage: "/images/rescue.iso",
+		VNC:         session.VNCInfo{Host: "127.0.0.1", Port: 5901},
+	}
+
+	if _, err := runner.BuildQEMUArgs(spec); err == nil {
+		t.Fatal("BuildQEMUArgs returned nil error for empty VNC password")
+	}
+}

@@ -52,6 +52,10 @@ func (r *QEMURunner) Start(ctx context.Context, spec session.Spec) (session.RunH
 		return session.RunHandle{}, err
 	}
 
+	r.mu.Lock()
+	r.commands[spec.ID] = cmd
+	r.mu.Unlock()
+
 	go func() {
 		_ = cmd.Wait()
 		if logFile != nil {
@@ -61,10 +65,6 @@ func (r *QEMURunner) Start(ctx context.Context, spec session.Spec) (session.RunH
 		delete(r.commands, spec.ID)
 		r.mu.Unlock()
 	}()
-
-	r.mu.Lock()
-	r.commands[spec.ID] = cmd
-	r.mu.Unlock()
 
 	return session.RunHandle{SessionID: spec.ID, PID: cmd.Process.Pid}, nil
 }
@@ -84,6 +84,9 @@ func (r *QEMURunner) Stop(_ context.Context, id string) error {
 func BuildQEMUArgs(spec session.Spec) ([]string, error) {
 	if spec.RescueImage == "" {
 		return nil, fmt.Errorf("rescue image is required")
+	}
+	if spec.VNC.Password == "" {
+		return nil, fmt.Errorf("vnc password is required")
 	}
 
 	display := spec.VNC.Port - 5900
