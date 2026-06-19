@@ -44,36 +44,38 @@ func flattenDisk(out map[string]inventory.Disk, disk inventory.Disk) {
 }
 
 func validateWritable(disksByPath map[string]inventory.Disk, disk inventory.Disk) error {
-	if err := validateWritableAncestors(disksByPath, disk); err != nil {
+	root, err := writableTreeRoot(disksByPath, disk)
+	if err != nil {
 		return err
 	}
+	return validateWritableTree(root)
+}
+
+func writableTreeRoot(disksByPath map[string]inventory.Disk, disk inventory.Disk) (inventory.Disk, error) {
+	current := disk
+	seen := map[string]struct{}{current.Path: struct{}{}}
+	for current.Parent != "" {
+		parent, ok := disksByPath[current.Parent]
+		if !ok {
+			return inventory.Disk{}, fmt.Errorf("disk %s has unknown parent %s", current.Path, current.Parent)
+		}
+		if _, ok := seen[parent.Path]; ok {
+			return inventory.Disk{}, fmt.Errorf("disk %s has a cycle in its ancestry at %s", disk.Path, parent.Path)
+		}
+		seen[parent.Path] = struct{}{}
+		current = parent
+	}
+	return current, nil
+}
+
+func validateWritableTree(disk inventory.Disk) error {
 	if err := validateWritableNode(disk); err != nil {
 		return err
 	}
 	for _, child := range disk.Children {
-		if err := validateWritable(disksByPath, child); err != nil {
+		if err := validateWritableTree(child); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func validateWritableAncestors(disksByPath map[string]inventory.Disk, disk inventory.Disk) error {
-	seen := map[string]struct{}{}
-	for parentPath := disk.Parent; parentPath != ""; {
-		if _, ok := seen[parentPath]; ok {
-			return fmt.Errorf("disk %s has a cycle in its ancestry at %s", disk.Path, parentPath)
-		}
-		seen[parentPath] = struct{}{}
-
-		parent, ok := disksByPath[parentPath]
-		if !ok {
-			return fmt.Errorf("disk %s has unknown parent %s", disk.Path, parentPath)
-		}
-		if err := validateWritableNode(parent); err != nil {
-			return err
-		}
-		parentPath = parent.Parent
 	}
 	return nil
 }

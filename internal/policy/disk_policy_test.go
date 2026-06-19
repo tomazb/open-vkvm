@@ -69,6 +69,23 @@ func TestValidateDiskRequestsRejectsWritableParentWithActiveChild(t *testing.T) 
 	}
 }
 
+func TestValidateDiskRequestsRejectsWritableSiblingOfActiveRootPartition(t *testing.T) {
+	inv := inventory.HostInventory{Disks: []inventory.Disk{
+		{Path: "/dev/sda", Type: "disk", Children: []inventory.Disk{
+			{Path: "/dev/sda1", Type: "part", Mountpoint: "/", IsRoot: true, Parent: "/dev/sda"},
+			{Path: "/dev/sda2", Type: "part", Parent: "/dev/sda"},
+		}},
+	}}
+
+	_, err := policy.ValidateDiskRequests(inv, []session.DiskRequest{{Path: "/dev/sda2", Mode: session.DiskWritable}})
+	if err == nil {
+		t.Fatalf("expected error for writable sibling of active root partition")
+	}
+	if !strings.Contains(err.Error(), "/dev/sda1") || !strings.Contains(err.Error(), "rescue takeover") {
+		t.Fatalf("error = %q, want active sibling path and rescue takeover guidance", err.Error())
+	}
+}
+
 func TestValidateDiskRequestsAllowsWritableParentWithPlainPartitionChild(t *testing.T) {
 	raw, err := os.ReadFile("../inventory/testdata/lsblk/partition.json")
 	if err != nil {
