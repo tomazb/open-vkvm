@@ -36,7 +36,7 @@ Concerns: None
 Report path: `/home/tomaz/sources/open-vkvm/.worktrees/open-vkvm-local-mvp/.superpowers/sdd/task-3-report.md`
 
 Status: DONE  
-Commit: pending  
+Commit: bb6818c (`fix: validate sibling partitions for writable disks`)  
 Changes: Added a regression test for `/dev/sda2` writable attachment when sibling `/dev/sda1` is mounted as `/`, and changed writable validation to resolve the top-level disk tree for the requested device before checking that whole tree for active root, mountpoint, swap, read-only, and holder state. Normal unmounted partitioned disks remain writable.  
 Tests run: `GOMODCACHE=/tmp/gomodcache GOCACHE=/tmp/gocache go test ./internal/policy` => `ok  	github.com/open-vkvm/open-vkvm/internal/policy	0.003s`  
 Concerns: None  
