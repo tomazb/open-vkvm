@@ -7,8 +7,10 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/coder/websocket"
+	"github.com/open-vkvm/open-vkvm/internal/audit"
 	"github.com/open-vkvm/open-vkvm/internal/session"
 )
 
@@ -16,12 +18,29 @@ type TokenLookup interface {
 	LookupSession(id string) (session.Metadata, bool)
 }
 
+type ProxyOptions struct {
+	Now   func() time.Time
+	Audit audit.Writer
+}
+
 type Proxy struct {
 	lookup TokenLookup
+	now    func() time.Time
+	audit  audit.Writer
 }
 
 func NewProxy(lookup TokenLookup) *Proxy {
-	return &Proxy{lookup: lookup}
+	return NewProxyWithOptions(lookup, ProxyOptions{})
+}
+
+func NewProxyWithOptions(lookup TokenLookup, options ProxyOptions) *Proxy {
+	if options.Now == nil {
+		options.Now = func() time.Time { return time.Now().UTC() }
+	}
+	if options.Audit == nil {
+		options.Audit = audit.NewJSONWriter(io.Discard)
+	}
+	return &Proxy{lookup: lookup, now: options.Now, audit: options.Audit}
 }
 
 func (p *Proxy) Handler() http.Handler {
@@ -31,14 +50,30 @@ func (p *Proxy) Handler() http.Handler {
 }
 
 func (p *Proxy) handleSession(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/session/")
-	id = strings.TrimSuffix(id, "/ws")
+	id, isWebsocket, ok := parseSessionPath(r.URL.Path)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+
 	meta, ok := p.lookup.LookupSession(id)
-	if !ok || r.URL.Query().Get("token") == "" || r.URL.Query().Get("token") != meta.Web.Token {
+	if !ok || !p.authorized(meta, r.URL.Query().Get("token")) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if strings.HasSuffix(r.URL.Path, "/ws") {
+	if err := p.audit.Write(audit.Event{
+		Time:      p.now(),
+		Type:      "console.token.use",
+		SessionID: id,
+		Message:   "console token accepted",
+		Fields: map[string]string{
+			"path": r.URL.Path,
+		},
+	}); err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	if isWebsocket {
 		p.bridgeVNC(w, r, meta)
 		return
 	}
@@ -54,6 +89,44 @@ window.OPEN_VKVM_WS = "/session/%s/ws?token=%s";
 </script>
 </body>
 </html>`, id, id, id, id, meta.Web.Token)
+}
+
+func (p *Proxy) authorized(meta session.Metadata, token string) bool {
+	if token == "" || token != meta.Web.Token {
+		return false
+	}
+	if meta.Status != session.StatusRunning {
+		return false
+	}
+	if !meta.ExpiresAt.After(p.now()) {
+		return false
+	}
+	return true
+}
+
+func parseSessionPath(path string) (id string, isWebsocket bool, ok bool) {
+	if !strings.HasPrefix(path, "/session/") {
+		return "", false, false
+	}
+	trimmed := strings.TrimPrefix(path, "/session/")
+	if trimmed == "" {
+		return "", false, false
+	}
+	parts := strings.Split(trimmed, "/")
+	switch len(parts) {
+	case 1:
+		if parts[0] == "" {
+			return "", false, false
+		}
+		return parts[0], false, true
+	case 2:
+		if parts[0] == "" || parts[1] != "ws" {
+			return "", false, false
+		}
+		return parts[0], true, true
+	default:
+		return "", false, false
+	}
 }
 
 func (p *Proxy) bridgeVNC(w http.ResponseWriter, r *http.Request, meta session.Metadata) {
