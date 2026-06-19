@@ -44,6 +44,18 @@ func flattenDisk(out map[string]inventory.Disk, disk inventory.Disk) {
 }
 
 func validateWritable(disk inventory.Disk) error {
+	if err := validateWritableNode(disk); err != nil {
+		return err
+	}
+	for _, child := range disk.Children {
+		if err := validateWritable(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateWritableNode(disk inventory.Disk) error {
 	if disk.ReadOnly {
 		return fmt.Errorf("disk %s is read-only and cannot be attached writable", disk.Path)
 	}
