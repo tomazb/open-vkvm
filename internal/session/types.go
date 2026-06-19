@@ -89,3 +89,9 @@ type RunHandle struct {
 	SessionID string
 	PID       int
 }
+
+type ExitEvent struct {
+	SessionID string
+	PID       int
+	Err       error
+}

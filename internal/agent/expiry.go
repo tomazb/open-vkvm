@@ -4,10 +4,16 @@ import (
 	"context"
 	"log"
 	"time"
+
+	"github.com/open-vkvm/open-vkvm/internal/session"
 )
 
 type Expirer interface {
 	Expire(context.Context) error
+}
+
+type ExitRecorder interface {
+	RecordExit(session.ExitEvent) error
 }
 
 func RunExpiryLoop(ctx context.Context, expirer Expirer, interval time.Duration, logger *log.Logger) {
@@ -39,6 +45,25 @@ func RunExpiryLoop(ctx context.Context, expirer Expirer, interval time.Duration,
 		case <-ticker.C:
 			if !runSweep() {
 				return
+			}
+		}
+	}
+}
+
+func RunExitLoop(ctx context.Context, recorder ExitRecorder, events <-chan session.ExitEvent, logger *log.Logger) {
+	if logger == nil {
+		logger = log.Default()
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case event, ok := <-events:
+			if !ok {
+				return
+			}
+			if err := recorder.RecordExit(event); err != nil {
+				logger.Printf("session exit record failed: %v", err)
 			}
 		}
 	}

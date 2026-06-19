@@ -1,6 +1,9 @@
 package runner_test
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +13,7 @@ import (
 )
 
 func TestBuildQEMUArgsUsesReadOnlyDiskPassthrough(t *testing.T) {
+	secretPath := filepath.Join(t.TempDir(), "vnc.secret")
 	spec := session.Spec{
 		ID:          "sess-1",
 		RescueImage: "/images/rescue.iso",
@@ -21,7 +25,7 @@ func TestBuildQEMUArgsUsesReadOnlyDiskPassthrough(t *testing.T) {
 		ExpiresAt:   time.Now().Add(time.Hour),
 	}
 
-	args, err := runner.BuildQEMUArgs(spec)
+	args, err := runner.BuildQEMUArgs(spec, secretPath)
 	if err != nil {
 		t.Fatalf("BuildQEMUArgs returned error: %v", err)
 	}
@@ -30,7 +34,7 @@ func TestBuildQEMUArgsUsesReadOnlyDiskPassthrough(t *testing.T) {
 		"-enable-kvm",
 		"-cdrom /images/rescue.iso",
 		"file=/dev/sdb,if=none,id=drive0,format=raw,readonly=on",
-		"secret,id=vnc0,data=pw",
+		"secret,id=vnc0,file=" + secretPath,
 		"-vnc 127.0.0.1:1,password-secret=vnc0",
 		"restrict=on",
 	}
@@ -38,6 +42,9 @@ func TestBuildQEMUArgsUsesReadOnlyDiskPassthrough(t *testing.T) {
 		if !strings.Contains(joined, item) {
 			t.Fatalf("args %q do not contain %q", joined, item)
 		}
+	}
+	if strings.Contains(joined, "data=pw") || strings.Contains(joined, " pw ") {
+		t.Fatalf("args expose VNC password: %q", joined)
 	}
 }
 
@@ -51,7 +58,7 @@ func TestBuildQEMUArgsUsesWritableOnlyWhenValidated(t *testing.T) {
 		VNC:         session.VNCInfo{Host: "127.0.0.1", Port: 5902, Password: "pw"},
 	}
 
-	args, err := runner.BuildQEMUArgs(spec)
+	args, err := runner.BuildQEMUArgs(spec, filepath.Join(t.TempDir(), "vnc.secret"))
 	if err != nil {
 		t.Fatalf("BuildQEMUArgs returned error: %v", err)
 	}
@@ -68,7 +75,58 @@ func TestBuildQEMUArgsRejectsEmptyVNCPassword(t *testing.T) {
 		VNC:         session.VNCInfo{Host: "127.0.0.1", Port: 5901},
 	}
 
-	if _, err := runner.BuildQEMUArgs(spec); err == nil {
+	if _, err := runner.BuildQEMUArgs(spec, filepath.Join(t.TempDir(), "vnc.secret")); err == nil {
 		t.Fatal("BuildQEMUArgs returned nil error for empty VNC password")
+	}
+}
+
+func TestBuildQEMUArgsRejectsEmptySecretPath(t *testing.T) {
+	spec := session.Spec{
+		ID:          "sess-1",
+		RescueImage: "/images/rescue.iso",
+		VNC:         session.VNCInfo{Host: "127.0.0.1", Port: 5901, Password: "pw"},
+	}
+
+	if _, err := runner.BuildQEMUArgs(spec, ""); err == nil {
+		t.Fatal("BuildQEMUArgs returned nil error for empty secret path")
+	}
+}
+
+func TestCmdlineMatchesSessionRejectsMismatchedSessionID(t *testing.T) {
+	cmdline := []byte("qemu-system-x86_64\x00-name\x00sess-other\x00")
+
+	if runner.CmdlineMatchesSession("qemu-system-x86_64", cmdline, "sess-expected") {
+		t.Fatal("CmdlineMatchesSession accepted mismatched session ID")
+	}
+	if !runner.CmdlineMatchesSession("/usr/bin/qemu-system-x86_64", []byte("qemu-system-x86_64\x00-name\x00sess-expected\x00"), "sess-expected") {
+		t.Fatal("CmdlineMatchesSession rejected matching qemu basename and session ID")
+	}
+}
+
+func TestQEMURunnerDoesNotReportExitForIntentionalStop(t *testing.T) {
+	executable := filepath.Join(t.TempDir(), "fake-qemu")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nsleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	qemu := runner.NewQEMURunner(executable)
+	spec := session.Spec{
+		ID:          "sess-stop",
+		RescueImage: "/images/rescue.iso",
+		VNC:         session.VNCInfo{Host: "127.0.0.1", Port: 5901, Password: "pw"},
+		LogPath:     filepath.Join(t.TempDir(), "qemu.log"),
+	}
+
+	handle, err := qemu.Start(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+	if err := qemu.StopSession(context.Background(), session.Metadata{ID: spec.ID, PID: handle.PID}); err != nil {
+		t.Fatalf("StopSession returned error: %v", err)
+	}
+
+	select {
+	case event := <-qemu.Events():
+		t.Fatalf("received unexpected exit event after intentional stop: %#v", event)
+	case <-time.After(150 * time.Millisecond):
 	}
 }

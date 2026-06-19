@@ -16,6 +16,16 @@ Create a temporary loop-backed block device:
 ```bash
 truncate -s 128M /tmp/open-vkvm-test-disk.raw
 LOOP_DEVICE="$(sudo losetup --find --show /tmp/open-vkvm-test-disk.raw)"
+cleanup() {
+  if [ -n "${SESSION_ID:-}" ]; then
+    sudo ./open-vkvm --socket /run/open-vkvm/agent.sock session stop "$SESSION_ID" || true
+  fi
+  if [ -n "${LOOP_DEVICE:-}" ]; then
+    sudo losetup --detach "$LOOP_DEVICE" || true
+  fi
+  rm -f /tmp/open-vkvm-test-disk.raw
+}
+trap cleanup EXIT
 ```
 
 Use `$LOOP_DEVICE` in the session command below.

@@ -21,6 +21,10 @@ type Runner interface {
 	Stop(context.Context, string) error
 }
 
+type MetadataStopper interface {
+	StopSession(context.Context, Metadata) error
+}
+
 type ManagerConfig struct {
 	Now              func() time.Time
 	VNCHost          string
@@ -70,14 +74,18 @@ func NewManager(store Store, runner Runner, config ManagerConfig) *Manager {
 }
 
 func (m *Manager) Create(ctx context.Context, inv inventory.HostInventory, req Request) (Metadata, error) {
+	now := m.config.Now()
 	if req.RescueImage == "" {
-		return Metadata{}, fmt.Errorf("rescue image is required")
+		err := fmt.Errorf("rescue image is required")
+		return Metadata{}, m.auditCreate("session.create.reject", "", "session create rejected", err)
 	}
 	if err := m.config.CheckRescueImage(req.RescueImage); err != nil {
-		return Metadata{}, fmt.Errorf("rescue image %s is not readable: %w", req.RescueImage, err)
+		createErr := fmt.Errorf("rescue image %s is not readable: %w", req.RescueImage, err)
+		return Metadata{}, m.auditCreate("session.create.reject", "", "session create rejected", createErr)
 	}
 	if !inv.KVMAvailable {
-		return Metadata{}, fmt.Errorf("KVM is not available on this host")
+		err := fmt.Errorf("KVM is not available on this host")
+		return Metadata{}, m.auditCreate("session.create.reject", "", "session create rejected", err)
 	}
 	if req.TTLSeconds <= 0 {
 		req.TTLSeconds = 3600
@@ -90,22 +98,24 @@ func (m *Manager) Create(ctx context.Context, inv inventory.HostInventory, req R
 	}
 	disks, err := policy.ValidateDiskRequests(inv, req.Disks)
 	if err != nil {
-		return Metadata{}, err
+		return Metadata{}, m.auditCreate("session.create.reject", "", "session create rejected", err)
 	}
-	now := m.config.Now()
 	idSuffix, err := randomHex(m.config.RandomReader, 8)
 	if err != nil {
-		return Metadata{}, fmt.Errorf("generate session id: %w", err)
+		createErr := fmt.Errorf("generate session id: %w", err)
+		return Metadata{}, m.auditCreate("session.create.failure", "", "session create failed", createErr)
 	}
+	id := "sess-" + idSuffix
 	vncPassword, err := randomHex(m.config.RandomReader, 12)
 	if err != nil {
-		return Metadata{}, fmt.Errorf("generate VNC password: %w", err)
+		createErr := fmt.Errorf("generate VNC password: %w", err)
+		return Metadata{}, m.auditCreate("session.create.failure", id, "session create failed", createErr)
 	}
 	webToken, err := randomHex(m.config.RandomReader, 24)
 	if err != nil {
-		return Metadata{}, fmt.Errorf("generate web token: %w", err)
+		createErr := fmt.Errorf("generate web token: %w", err)
+		return Metadata{}, m.auditCreate("session.create.failure", id, "session create failed", createErr)
 	}
-	id := "sess-" + idSuffix
 	spec := Spec{
 		ID:          id,
 		RescueImage: req.RescueImage,
@@ -120,7 +130,7 @@ func (m *Manager) Create(ctx context.Context, inv inventory.HostInventory, req R
 	}
 	handle, err := m.runner.Start(ctx, spec)
 	if err != nil {
-		return Metadata{}, err
+		return Metadata{}, m.auditCreate("session.create.failure", id, "session create failed", err)
 	}
 	meta := Metadata{ID: id, Status: StatusRunning, CreatedAt: spec.CreatedAt, ExpiresAt: spec.ExpiresAt, PID: handle.PID, LogPath: spec.LogPath, VNC: spec.VNC, Web: spec.Web, Spec: spec}
 	if err := m.store.Save(meta); err != nil {
@@ -153,12 +163,17 @@ func (m *Manager) Inspect(id string) (Metadata, error) {
 	return m.store.Load(id)
 }
 
+func (m *Manager) LookupSession(id string) (Metadata, bool) {
+	meta, err := m.store.Load(id)
+	return meta, err == nil
+}
+
 func (m *Manager) Stop(ctx context.Context, id string) (Metadata, error) {
 	meta, err := m.store.Load(id)
 	if err != nil {
 		return Metadata{}, err
 	}
-	if err := m.runner.Stop(ctx, id); err != nil {
+	if err := m.stopSession(ctx, meta); err != nil {
 		return Metadata{}, err
 	}
 	meta.Status = StatusStopped
@@ -185,7 +200,7 @@ func (m *Manager) Expire(ctx context.Context) error {
 	var errs []error
 	for _, meta := range sessions {
 		if meta.Status == StatusRunning && !meta.ExpiresAt.After(now) {
-			if err := m.runner.Stop(ctx, meta.ID); err != nil {
+			if err := m.stopSession(ctx, meta); err != nil {
 				errs = append(errs, fmt.Errorf("expire session %s: stop runner: %w", meta.ID, err))
 				continue
 			}
@@ -205,6 +220,71 @@ func (m *Manager) Expire(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (m *Manager) RecordExit(event ExitEvent) error {
+	if event.SessionID == "" {
+		return nil
+	}
+	meta, err := m.store.Load(event.SessionID)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if meta.Status != StatusRunning {
+		return nil
+	}
+	if meta.PID != 0 && event.PID != 0 && meta.PID != event.PID {
+		return nil
+	}
+	meta.Status = StatusFailed
+	if err := m.store.Save(meta); err != nil {
+		return err
+	}
+	fields := map[string]string{}
+	if event.PID != 0 {
+		fields["pid"] = fmt.Sprintf("%d", event.PID)
+	}
+	if event.Err != nil {
+		fields["error"] = event.Err.Error()
+	}
+	if err := m.config.Audit.Write(audit.Event{
+		Time:      m.config.Now(),
+		Type:      "session.failure",
+		SessionID: event.SessionID,
+		Message:   "session process exited unexpectedly",
+		Fields:    fields,
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (m *Manager) stopSession(ctx context.Context, meta Metadata) error {
+	if stopper, ok := m.runner.(MetadataStopper); ok {
+		return stopper.StopSession(ctx, meta)
+	}
+	return m.runner.Stop(ctx, meta.ID)
+}
+
+func (m *Manager) auditCreate(eventType, sessionID, message string, cause error) error {
+	fields := map[string]string{}
+	if cause != nil {
+		fields["reason"] = cause.Error()
+	}
+	auditErr := m.config.Audit.Write(audit.Event{
+		Time:      m.config.Now(),
+		Type:      eventType,
+		SessionID: sessionID,
+		Message:   message,
+		Fields:    fields,
+	})
+	if auditErr != nil {
+		return errors.Join(cause, fmt.Errorf("write audit event: %w", auditErr))
+	}
+	return cause
 }
 
 func randomHex(reader io.Reader, bytesLen int) (string, error) {

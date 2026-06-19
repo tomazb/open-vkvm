@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -19,14 +20,16 @@ type TokenLookup interface {
 }
 
 type ProxyOptions struct {
-	Now   func() time.Time
-	Audit audit.Writer
+	Now            func() time.Time
+	Audit          audit.Writer
+	NoVNCModuleURL string
 }
 
 type Proxy struct {
 	lookup TokenLookup
 	now    func() time.Time
 	audit  audit.Writer
+	module string
 }
 
 func NewProxy(lookup TokenLookup) *Proxy {
@@ -40,7 +43,10 @@ func NewProxyWithOptions(lookup TokenLookup, options ProxyOptions) *Proxy {
 	if options.Audit == nil {
 		options.Audit = audit.NewJSONWriter(io.Discard)
 	}
-	return &Proxy{lookup: lookup, now: options.Now, audit: options.Audit}
+	if options.NoVNCModuleURL == "" {
+		options.NoVNCModuleURL = "https://cdn.jsdelivr.net/npm/@novnc/novnc/core/rfb.js"
+	}
+	return &Proxy{lookup: lookup, now: options.Now, audit: options.Audit, module: options.NoVNCModuleURL}
 }
 
 func (p *Proxy) Handler() http.Handler {
@@ -78,17 +84,44 @@ func (p *Proxy) handleSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	wsPath := fmt.Sprintf("/session/%s/ws?token=%s", id, meta.Web.Token)
 	fmt.Fprintf(w, `<!doctype html>
 <html>
-<head><meta charset="utf-8"><title>open-vKVM %s</title></head>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>open-vKVM %s</title>
+<style>
+html, body { height: 100%%; margin: 0; background: #111; color: #eee; font-family: system-ui, sans-serif; }
+#screen { height: calc(100%% - 2rem); }
+#status { height: 2rem; line-height: 2rem; padding: 0 .75rem; background: #202020; font-size: .875rem; }
+</style>
+</head>
 <body>
-<div id="screen">open-vKVM browser console for %s</div>
-<script>
-window.OPEN_VKVM_SESSION = %q;
-window.OPEN_VKVM_WS = "/session/%s/ws?token=%s";
+<div id="screen"></div>
+<div id="status">Connecting...</div>
+<script type="module">
+const status = document.getElementById("status");
+const screen = document.getElementById("screen");
+const moduleURL = %s;
+const wsPath = %s;
+const password = %s;
+const wsURL = (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + wsPath;
+try {
+  const module = await import(moduleURL);
+  const RFB = module.default || module.RFB;
+  const rfb = new RFB(screen, wsURL, { credentials: { password } });
+  rfb.addEventListener("connect", () => { status.textContent = "Connected"; });
+  rfb.addEventListener("disconnect", event => {
+    status.textContent = event.detail && event.detail.clean ? "Disconnected" : "Connection lost";
+  });
+  rfb.addEventListener("credentialsrequired", () => { status.textContent = "Credentials required"; });
+} catch (err) {
+  status.textContent = "Console load failed: " + (err.message || err);
+}
 </script>
 </body>
-</html>`, id, id, id, id, meta.Web.Token)
+</html>`, id, jsString(p.module), jsString(wsPath), jsString(meta.VNC.Password))
 }
 
 func (p *Proxy) authorized(meta session.Metadata, token string) bool {
@@ -190,4 +223,12 @@ func copyTCPToWebSocket(ctx context.Context, conn *websocket.Conn, tcp net.Conn)
 			return err
 		}
 	}
+}
+
+func jsString(value string) string {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return `""`
+	}
+	return string(raw)
 }

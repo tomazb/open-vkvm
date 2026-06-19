@@ -15,8 +15,14 @@ import (
 type fakeRunner struct {
 	started     []session.Spec
 	stopped     []string
+	startErr    error
 	stopErr     error
 	stopErrByID map[string]error
+}
+
+type metadataStopRunner struct {
+	fakeRunner
+	stoppedMeta []session.Metadata
 }
 
 type failingSaveStore struct {
@@ -36,6 +42,9 @@ func (r *recordingAudit) Write(event audit.Event) error {
 
 func (r *fakeRunner) Start(ctx context.Context, spec session.Spec) (session.RunHandle, error) {
 	r.started = append(r.started, spec)
+	if r.startErr != nil {
+		return session.RunHandle{}, r.startErr
+	}
 	return session.RunHandle{SessionID: spec.ID, PID: 42}, nil
 }
 
@@ -47,6 +56,11 @@ func (r *fakeRunner) Stop(ctx context.Context, id string) error {
 		}
 	}
 	return r.stopErr
+}
+
+func (r *metadataStopRunner) StopSession(ctx context.Context, meta session.Metadata) error {
+	r.stoppedMeta = append(r.stoppedMeta, meta)
+	return r.fakeRunner.Stop(ctx, meta.ID)
 }
 
 func (s *failingSaveStore) Save(meta session.Metadata) error {
@@ -114,6 +128,32 @@ func TestManagerExpireStopsExpiredSessions(t *testing.T) {
 	}
 }
 
+func TestManagerExpireUsesMetadataAwareStopper(t *testing.T) {
+	store := session.NewFileStore(t.TempDir())
+	runner := &metadataStopRunner{}
+	manager := session.NewManager(store, runner, session.ManagerConfig{Now: fixedNow})
+	expired := session.Metadata{
+		ID:        "sess-expired",
+		Status:    session.StatusRunning,
+		PID:       12345,
+		CreatedAt: fixedNow().Add(-2 * time.Hour),
+		ExpiresAt: fixedNow().Add(-1 * time.Hour),
+	}
+	if err := store.Save(expired); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Expire(context.Background()); err != nil {
+		t.Fatalf("Expire returned error: %v", err)
+	}
+	if len(runner.stoppedMeta) != 1 {
+		t.Fatalf("metadata stops = %#v, want one stop", runner.stoppedMeta)
+	}
+	if runner.stoppedMeta[0].ID != expired.ID || runner.stoppedMeta[0].PID != expired.PID {
+		t.Fatalf("metadata stop = %#v, want expired metadata", runner.stoppedMeta[0])
+	}
+}
+
 func TestManagerExpireReturnsStopErrorAndKeepsRunningState(t *testing.T) {
 	store := session.NewFileStore(t.TempDir())
 	stopErr := errors.New("stop failed")
@@ -168,6 +208,65 @@ func TestManagerCreateReturnsAuditFailureAfterPersistingState(t *testing.T) {
 	}
 	if saved.Status != session.StatusRunning {
 		t.Fatalf("saved status = %s, want running", saved.Status)
+	}
+}
+
+func TestManagerCreateAuditsRejectedWritableRequest(t *testing.T) {
+	store := session.NewFileStore(t.TempDir())
+	audits := &recordingAudit{}
+	manager := session.NewManager(store, &fakeRunner{}, session.ManagerConfig{Now: fixedNow, Audit: audits, CheckRescueImage: checkRescueOK})
+	inv := inventory.HostInventory{
+		KVMAvailable: true,
+		QEMUPath:     "/usr/bin/qemu-system-x86_64",
+		Disks:        []inventory.Disk{{Path: "/dev/sda", Type: "disk", IsRoot: true}},
+	}
+
+	_, err := manager.Create(context.Background(), inv, session.Request{
+		RescueImage: "/tmp/rescue.iso",
+		Disks:       []session.DiskRequest{{Path: "/dev/sda", Mode: session.DiskWritable}},
+		Console:     session.ConsoleBoth,
+		Network:     session.NetworkUser,
+		TTLSeconds:  900,
+	})
+	if err == nil {
+		t.Fatal("Create error = nil, want writable safety rejection")
+	}
+	if len(audits.events) != 1 {
+		t.Fatalf("audit events = %#v, want one rejection event", audits.events)
+	}
+	if audits.events[0].Type != "session.create.reject" {
+		t.Fatalf("audit type = %q, want session.create.reject", audits.events[0].Type)
+	}
+	if audits.events[0].Fields["reason"] == "" {
+		t.Fatalf("audit fields = %#v, want reason", audits.events[0].Fields)
+	}
+}
+
+func TestManagerCreateAuditsRunnerStartFailure(t *testing.T) {
+	store := session.NewFileStore(t.TempDir())
+	audits := &recordingAudit{}
+	startErr := errors.New("qemu start failed")
+	manager := session.NewManager(store, &fakeRunner{startErr: startErr}, session.ManagerConfig{Now: fixedNow, Audit: audits, CheckRescueImage: checkRescueOK})
+	inv := inventory.HostInventory{KVMAvailable: true, QEMUPath: "/usr/bin/qemu-system-x86_64", Disks: []inventory.Disk{{Path: "/dev/sdb", Type: "disk"}}}
+
+	_, err := manager.Create(context.Background(), inv, session.Request{
+		RescueImage: "/tmp/rescue.iso",
+		Disks:       []session.DiskRequest{{Path: "/dev/sdb"}},
+		Console:     session.ConsoleBoth,
+		Network:     session.NetworkUser,
+		TTLSeconds:  900,
+	})
+	if !errors.Is(err, startErr) {
+		t.Fatalf("Create error = %v, want qemu start failed", err)
+	}
+	if len(audits.events) != 1 {
+		t.Fatalf("audit events = %#v, want one failure event", audits.events)
+	}
+	if audits.events[0].Type != "session.create.failure" {
+		t.Fatalf("audit type = %q, want session.create.failure", audits.events[0].Type)
+	}
+	if audits.events[0].SessionID == "" {
+		t.Fatalf("audit event missing generated session ID: %#v", audits.events[0])
 	}
 }
 
@@ -322,6 +421,56 @@ func TestManagerCreateReturnsRandomReadFailure(t *testing.T) {
 	}
 	if meta.ID != "" || meta.Status != "" || meta.PID != 0 {
 		t.Fatalf("Create metadata = %#v, want zero value", meta)
+	}
+}
+
+func TestManagerRecordExitMarksMatchingRunningSessionFailed(t *testing.T) {
+	store := session.NewFileStore(t.TempDir())
+	audits := &recordingAudit{}
+	manager := session.NewManager(store, &fakeRunner{}, session.ManagerConfig{Now: fixedNow, Audit: audits})
+	meta := session.Metadata{
+		ID:        "sess-exit",
+		Status:    session.StatusRunning,
+		PID:       1234,
+		CreatedAt: fixedNow().Add(-time.Hour),
+		ExpiresAt: fixedNow().Add(time.Hour),
+	}
+	if err := store.Save(meta); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.RecordExit(session.ExitEvent{SessionID: "sess-exit", PID: 1234, Err: errors.New("exit status 1")}); err != nil {
+		t.Fatalf("RecordExit returned error: %v", err)
+	}
+	got, err := store.Load("sess-exit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != session.StatusFailed {
+		t.Fatalf("status = %s, want failed", got.Status)
+	}
+	if len(audits.events) != 1 || audits.events[0].Type != "session.failure" {
+		t.Fatalf("audit events = %#v, want session.failure", audits.events)
+	}
+}
+
+func TestManagerRecordExitDoesNotOverwriteStoppedSession(t *testing.T) {
+	store := session.NewFileStore(t.TempDir())
+	manager := session.NewManager(store, &fakeRunner{}, session.ManagerConfig{Now: fixedNow})
+	meta := session.Metadata{ID: "sess-exit", Status: session.StatusStopped, PID: 1234}
+	if err := store.Save(meta); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.RecordExit(session.ExitEvent{SessionID: "sess-exit", PID: 1234, Err: errors.New("exit status 1")}); err != nil {
+		t.Fatalf("RecordExit returned error: %v", err)
+	}
+	got, err := store.Load("sess-exit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != session.StatusStopped {
+		t.Fatalf("status = %s, want stopped", got.Status)
 	}
 }
 

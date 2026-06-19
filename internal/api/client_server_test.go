@@ -3,6 +3,7 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -35,5 +36,26 @@ func TestClientInventoryUsesUnixSocket(t *testing.T) {
 	}
 	if !got.KVMAvailable {
 		t.Fatalf("KVMAvailable = false, want true")
+	}
+}
+
+func TestListenUnixRejectsAndPreservesRegularFile(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "agent.sock")
+	contents := []byte("do not remove")
+	if err := os.WriteFile(socketPath, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	listener, err := api.ListenUnix(socketPath)
+	if err == nil {
+		_ = listener.Close()
+		t.Fatal("ListenUnix returned nil error for regular file")
+	}
+	got, readErr := os.ReadFile(socketPath)
+	if readErr != nil {
+		t.Fatalf("regular file was not preserved: %v", readErr)
+	}
+	if string(got) != string(contents) {
+		t.Fatalf("regular file contents = %q, want %q", got, contents)
 	}
 }

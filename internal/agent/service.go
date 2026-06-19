@@ -3,10 +3,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/open-vkvm/open-vkvm/internal/api"
+	"github.com/open-vkvm/open-vkvm/internal/audit"
 	"github.com/open-vkvm/open-vkvm/internal/inventory"
 	"github.com/open-vkvm/open-vkvm/internal/session"
 )
@@ -24,10 +27,27 @@ type SessionManager interface {
 type Service struct {
 	inventory InventoryCollector
 	sessions  SessionManager
+	audit     audit.Writer
+	now       func() time.Time
+}
+
+type ServiceOptions struct {
+	Audit audit.Writer
+	Now   func() time.Time
 }
 
 func NewService(inv InventoryCollector, sessions SessionManager) *Service {
-	return &Service{inventory: inv, sessions: sessions}
+	return NewServiceWithOptions(inv, sessions, ServiceOptions{})
+}
+
+func NewServiceWithOptions(inv InventoryCollector, sessions SessionManager, options ServiceOptions) *Service {
+	if options.Audit == nil {
+		options.Audit = audit.NewJSONWriter(io.Discard)
+	}
+	if options.Now == nil {
+		options.Now = func() time.Time { return time.Now().UTC() }
+	}
+	return &Service{inventory: inv, sessions: sessions, audit: options.Audit, now: options.Now}
 }
 
 func (s *Service) Handler() http.Handler {
@@ -46,6 +66,10 @@ func (s *Service) handleInventory(w http.ResponseWriter, r *http.Request) {
 
 	inv, err := s.inventory.Collect(r.Context())
 	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.auditInventoryRead(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -70,9 +94,24 @@ func (s *Service) handleSessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if err := s.auditInventoryRead(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 
 	meta, err := s.sessions.Create(r.Context(), inv, req.Request)
 	if err != nil {
+		if auditErr := s.audit.Write(audit.Event{
+			Time:    s.now(),
+			Type:    "session.create.failure",
+			Message: "session create failed",
+			Fields: map[string]string{
+				"reason": err.Error(),
+			},
+		}); auditErr != nil {
+			writeError(w, http.StatusInternalServerError, auditErr.Error())
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -121,4 +160,12 @@ func writeJSON(w http.ResponseWriter, code int, value any) {
 
 func writeError(w http.ResponseWriter, code int, message string) {
 	writeJSON(w, code, api.ErrorResponse{Error: message})
+}
+
+func (s *Service) auditInventoryRead() error {
+	return s.audit.Write(audit.Event{
+		Time:    s.now(),
+		Type:    "inventory.read",
+		Message: "host inventory read",
+	})
 }
