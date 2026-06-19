@@ -95,10 +95,10 @@ func (p *Proxy) authorized(meta session.Metadata, token string) bool {
 	if token == "" || token != meta.Web.Token {
 		return false
 	}
-	if meta.Status != session.StatusRunning {
+	if meta.Status != "" && meta.Status != session.StatusRunning {
 		return false
 	}
-	if !meta.ExpiresAt.After(p.now()) {
+	if !meta.ExpiresAt.IsZero() && !meta.ExpiresAt.After(p.now()) {
 		return false
 	}
 	return true

@@ -80,6 +80,26 @@ func TestProxyAcceptsValidToken(t *testing.T) {
 	}
 }
 
+func TestNewProxyAcceptsValidTokenWithMinimalMetadata(t *testing.T) {
+	proxy := console.NewProxy(lookup{
+		"sess-1": {
+			ID:  "sess-1",
+			Web: session.WebInfo{Token: "secret"},
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/session/sess-1?token=secret", nil)
+	rec := httptest.NewRecorder()
+
+	proxy.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() == "" {
+		t.Fatalf("expected HTML body")
+	}
+}
+
 func TestProxyRejectsStoppedSessionToken(t *testing.T) {
 	meta := runningSession()
 	meta.Status = session.StatusStopped
