@@ -44,6 +44,9 @@ func flattenDisk(out map[string]inventory.Disk, disk inventory.Disk) {
 }
 
 func validateWritable(disk inventory.Disk) error {
+	if disk.ReadOnly {
+		return fmt.Errorf("disk %s is read-only and cannot be attached writable", disk.Path)
+	}
 	if disk.IsRoot || disk.Mountpoint == "/" {
 		return fmt.Errorf("disk %s is the active root disk; use rescue takeover for writable root-disk repair", disk.Path)
 	}

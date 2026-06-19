@@ -36,6 +36,18 @@ func TestValidateDiskRequestsRejectsWritableMountedRoot(t *testing.T) {
 	}
 }
 
+func TestValidateDiskRequestsRejectsWritableReadOnlyDisk(t *testing.T) {
+	inv := inventory.HostInventory{Disks: []inventory.Disk{{Path: "/dev/sdc", Type: "disk", ReadOnly: true}}}
+
+	_, err := policy.ValidateDiskRequests(inv, []session.DiskRequest{{Path: "/dev/sdc", Mode: session.DiskWritable}})
+	if err == nil {
+		t.Fatalf("expected error for writable read-only disk")
+	}
+	if !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("error = %q, want read-only reason", err.Error())
+	}
+}
+
 func TestValidateDiskRequestsAllowsWritableUnmountedNonRoot(t *testing.T) {
 	inv := inventory.HostInventory{Disks: []inventory.Disk{{Path: "/dev/sdb", Type: "disk"}}}
 	disks, err := policy.ValidateDiskRequests(inv, []session.DiskRequest{{Path: "/dev/sdb", Mode: session.DiskWritable}})
