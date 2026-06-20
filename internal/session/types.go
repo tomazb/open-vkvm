@@ -1,10 +1,13 @@
 package session
 
 import (
+	"errors"
 	"time"
 
 	"github.com/open-vkvm/open-vkvm/internal/disk"
 )
+
+var ErrInvalidRequest = errors.New("invalid session request")
 
 type DiskMode = disk.Mode
 

@@ -21,6 +21,36 @@ func TestValidateDiskRequestsDefaultsEmptyModeToReadOnly(t *testing.T) {
 	}
 }
 
+func TestValidateDiskRequestsRejectsDuplicateReadOnlyDisk(t *testing.T) {
+	inv := inventory.HostInventory{Disks: []inventory.Disk{{Path: "/dev/sdb", Type: "disk"}}}
+
+	_, err := policy.ValidateDiskRequests(inv, []session.DiskRequest{
+		{Path: "/dev/sdb", Mode: session.DiskReadOnly},
+		{Path: "/dev/sdb", Mode: session.DiskReadOnly},
+	})
+	if err == nil {
+		t.Fatalf("expected error for duplicate disk request")
+	}
+	if !strings.Contains(err.Error(), "requested multiple times") {
+		t.Fatalf("error = %q, want duplicate request reason", err.Error())
+	}
+}
+
+func TestValidateDiskRequestsRejectsConflictingDuplicateDiskModes(t *testing.T) {
+	inv := inventory.HostInventory{Disks: []inventory.Disk{{Path: "/dev/sdb", Type: "disk"}}}
+
+	_, err := policy.ValidateDiskRequests(inv, []session.DiskRequest{
+		{Path: "/dev/sdb", Mode: session.DiskReadOnly},
+		{Path: "/dev/sdb", Mode: session.DiskWritable},
+	})
+	if err == nil {
+		t.Fatalf("expected error for conflicting duplicate disk request")
+	}
+	if !strings.Contains(err.Error(), "requested multiple times") {
+		t.Fatalf("error = %q, want duplicate request reason", err.Error())
+	}
+}
+
 func TestValidateDiskRequestsRejectsWritableMountedRoot(t *testing.T) {
 	inv := inventory.HostInventory{Disks: []inventory.Disk{
 		{Path: "/dev/sda", Type: "disk", Children: []inventory.Disk{

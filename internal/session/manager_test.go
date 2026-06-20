@@ -111,6 +111,54 @@ func TestManagerCreateDefaultsReadOnlyAndGeneratesCredentials(t *testing.T) {
 	}
 }
 
+func TestManagerCreateRejectsUnsupportedConsoleMode(t *testing.T) {
+	store := session.NewFileStore(t.TempDir())
+	runner := &fakeRunner{}
+	manager := session.NewManager(store, runner, session.ManagerConfig{Now: fixedNow, CheckRescueImage: checkRescueOK})
+	inv := inventory.HostInventory{KVMAvailable: true, Disks: []inventory.Disk{{Path: "/dev/sdb", Type: "disk"}}}
+
+	_, err := manager.Create(context.Background(), inv, session.Request{
+		RescueImage: "/tmp/rescue.iso",
+		Disks:       []session.DiskRequest{{Path: "/dev/sdb"}},
+		Console:     session.ConsoleMode("serial"),
+		Network:     session.NetworkUser,
+		TTLSeconds:  900,
+	})
+	if err == nil {
+		t.Fatal("Create error = nil, want unsupported console mode")
+	}
+	if !errors.Is(err, session.ErrInvalidRequest) {
+		t.Fatalf("Create error = %v, want invalid request", err)
+	}
+	if len(runner.started) != 0 {
+		t.Fatalf("runner started = %#v, want no start", runner.started)
+	}
+}
+
+func TestManagerCreateRejectsUnsupportedNetworkMode(t *testing.T) {
+	store := session.NewFileStore(t.TempDir())
+	runner := &fakeRunner{}
+	manager := session.NewManager(store, runner, session.ManagerConfig{Now: fixedNow, CheckRescueImage: checkRescueOK})
+	inv := inventory.HostInventory{KVMAvailable: true, Disks: []inventory.Disk{{Path: "/dev/sdb", Type: "disk"}}}
+
+	_, err := manager.Create(context.Background(), inv, session.Request{
+		RescueImage: "/tmp/rescue.iso",
+		Disks:       []session.DiskRequest{{Path: "/dev/sdb"}},
+		Console:     session.ConsoleBoth,
+		Network:     session.NetworkMode("bridge"),
+		TTLSeconds:  900,
+	})
+	if err == nil {
+		t.Fatal("Create error = nil, want unsupported network mode")
+	}
+	if !errors.Is(err, session.ErrInvalidRequest) {
+		t.Fatalf("Create error = %v, want invalid request", err)
+	}
+	if len(runner.started) != 0 {
+		t.Fatalf("runner started = %#v, want no start", runner.started)
+	}
+}
+
 func TestManagerExpireStopsExpiredSessions(t *testing.T) {
 	store := session.NewFileStore(t.TempDir())
 	runner := &fakeRunner{}
@@ -364,6 +412,13 @@ func TestManagerCreateAuditsRunnerStartFailure(t *testing.T) {
 	}
 	if audits.events[0].SessionID == "" {
 		t.Fatalf("audit event missing generated session ID: %#v", audits.events[0])
+	}
+	saved, loadErr := store.Load(audits.events[0].SessionID)
+	if loadErr != nil {
+		t.Fatalf("Load returned error: %v", loadErr)
+	}
+	if saved.Status != session.StatusFailed {
+		t.Fatalf("saved status = %s, want failed", saved.Status)
 	}
 }
 

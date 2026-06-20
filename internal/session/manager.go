@@ -96,6 +96,9 @@ func (m *Manager) Create(ctx context.Context, inv inventory.HostInventory, req R
 	if req.Network == "" {
 		req.Network = NetworkUser
 	}
+	if err := validateModes(req); err != nil {
+		return Metadata{}, m.auditCreate("session.create.reject", "", "session create rejected", err)
+	}
 	disks, err := policy.ValidateDiskRequests(inv, req.Disks)
 	if err != nil {
 		return Metadata{}, m.auditCreate("session.create.reject", "", "session create rejected", err)
@@ -146,6 +149,10 @@ func (m *Manager) Create(ctx context.Context, inv inventory.HostInventory, req R
 	}
 	handle, err := m.runner.Start(ctx, spec)
 	if err != nil {
+		meta.Status = StatusFailed
+		if saveErr := m.store.Save(meta); saveErr != nil {
+			err = errors.Join(err, fmt.Errorf("save failed session metadata: %w", saveErr))
+		}
 		return Metadata{}, m.auditCreate("session.create.failure", id, "session create failed", err)
 	}
 	meta.Status = StatusRunning
@@ -302,6 +309,20 @@ func (m *Manager) auditCreate(eventType, sessionID, message string, cause error)
 		return errors.Join(cause, fmt.Errorf("write audit event: %w", auditErr))
 	}
 	return cause
+}
+
+func validateModes(req Request) error {
+	switch req.Console {
+	case ConsoleVNC, ConsoleWeb, ConsoleBoth:
+	default:
+		return fmt.Errorf("%w: unsupported console mode %q", ErrInvalidRequest, req.Console)
+	}
+	switch req.Network {
+	case NetworkUser:
+	default:
+		return fmt.Errorf("%w: unsupported network mode %q", ErrInvalidRequest, req.Network)
+	}
+	return nil
 }
 
 func randomHex(reader io.Reader, bytesLen int) (string, error) {

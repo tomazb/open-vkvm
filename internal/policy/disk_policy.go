@@ -14,11 +14,16 @@ func ValidateDiskRequests(inv inventory.HostInventory, reqs []disk.Request) ([]d
 	}
 
 	validated := make([]disk.Validated, 0, len(reqs))
+	seen := map[string]struct{}{}
 	for _, req := range reqs {
 		hostDisk, ok := disksByPath[req.Path]
 		if !ok {
 			return nil, fmt.Errorf("disk %s was not found in host inventory", req.Path)
 		}
+		if _, ok := seen[hostDisk.Path]; ok {
+			return nil, fmt.Errorf("disk %s was requested multiple times", hostDisk.Path)
+		}
+		seen[hostDisk.Path] = struct{}{}
 		mode := req.Mode
 		if mode == "" {
 			mode = disk.ReadOnly
