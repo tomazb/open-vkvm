@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -128,5 +130,79 @@ func TestQEMURunnerDoesNotReportExitForIntentionalStop(t *testing.T) {
 	case event := <-qemu.Events():
 		t.Fatalf("received unexpected exit event after intentional stop: %#v", event)
 	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestQEMURunnerDoesNotTieProcessLifetimeToStartContext(t *testing.T) {
+	executable := filepath.Join(t.TempDir(), "fake-qemu")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nsleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	qemu := runner.NewQEMURunner(executable)
+	spec := session.Spec{
+		ID:          "sess-context",
+		RescueImage: "/images/rescue.iso",
+		VNC:         session.VNCInfo{Host: "127.0.0.1", Port: 5901, Password: "pw"},
+		LogPath:     filepath.Join(t.TempDir(), "qemu.log"),
+		PIDPath:     filepath.Join(t.TempDir(), "qemu.pid"),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	handle, err := qemu.Start(ctx, spec)
+	if err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = qemu.StopSession(context.Background(), session.Metadata{ID: spec.ID, PID: handle.PID, PIDPath: spec.PIDPath})
+	})
+	cancel()
+	time.Sleep(150 * time.Millisecond)
+
+	if err := syscall.Kill(handle.PID, 0); err != nil {
+		t.Fatalf("started qemu pid %d is not alive after start context cancellation: %v", handle.PID, err)
+	}
+}
+
+func TestQEMURunnerWritesPIDFileAndStopsPersistedPID(t *testing.T) {
+	tmp := t.TempDir()
+	executable := filepath.Join(tmp, "fake-qemu")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nsleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	qemu := runner.NewQEMURunner(executable)
+	spec := session.Spec{
+		ID:          "sess-pidfile",
+		RescueImage: "/images/rescue.iso",
+		VNC:         session.VNCInfo{Host: "127.0.0.1", Port: 5901, Password: "pw"},
+		LogPath:     filepath.Join(tmp, "qemu.log"),
+		PIDPath:     filepath.Join(tmp, "qemu.pid"),
+	}
+
+	handle, err := qemu.Start(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = qemu.StopSession(context.Background(), session.Metadata{ID: spec.ID, PID: handle.PID, PIDPath: spec.PIDPath})
+	})
+
+	raw, err := os.ReadFile(spec.PIDPath)
+	if err != nil {
+		t.Fatalf("ReadFile PIDPath returned error: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatalf("pidfile contents = %q, want integer: %v", raw, err)
+	}
+	if pid != handle.PID {
+		t.Fatalf("pidfile pid = %d, want %d", pid, handle.PID)
+	}
+
+	restartedRunner := runner.NewQEMURunner(executable)
+	if err := restartedRunner.StopSession(context.Background(), session.Metadata{ID: spec.ID, PIDPath: spec.PIDPath}); err != nil {
+		t.Fatalf("StopSession returned error: %v", err)
+	}
+	if _, err := os.Stat(spec.PIDPath); !os.IsNotExist(err) {
+		t.Fatalf("pidfile stat error = %v, want not exist", err)
 	}
 }

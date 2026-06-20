@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 type trackedCommand struct {
 	cmd         *exec.Cmd
 	secretPath  string
+	pidPath     string
 	intentional bool
 }
 
@@ -39,6 +41,9 @@ func NewQEMURunner(qemuPath string) *QEMURunner {
 }
 
 func (r *QEMURunner) Start(ctx context.Context, spec session.Spec) (session.RunHandle, error) {
+	if err := ctx.Err(); err != nil {
+		return session.RunHandle{}, err
+	}
 	secretPath, err := writeVNCSecret(spec)
 	if err != nil {
 		return session.RunHandle{}, err
@@ -55,7 +60,15 @@ func (r *QEMURunner) Start(ctx context.Context, spec session.Spec) (session.RunH
 		return session.RunHandle{}, err
 	}
 
-	cmd := exec.CommandContext(ctx, r.QEMUPath, args...)
+	if err := ctx.Err(); err != nil {
+		if logFile != nil {
+			_ = logFile.Close()
+		}
+		_ = os.Remove(secretPath)
+		return session.RunHandle{}, err
+	}
+
+	cmd := exec.Command(r.QEMUPath, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if logFile != nil {
 		cmd.Stdout = logFile
@@ -69,8 +82,17 @@ func (r *QEMURunner) Start(ctx context.Context, spec session.Spec) (session.RunH
 		_ = os.Remove(secretPath)
 		return session.RunHandle{}, err
 	}
+	if err := writePIDFile(spec.PIDPath, cmd.Process.Pid); err != nil {
+		_ = killProcessTree(cmd.Process.Pid)
+		_ = cmd.Wait()
+		if logFile != nil {
+			_ = logFile.Close()
+		}
+		_ = os.Remove(secretPath)
+		return session.RunHandle{}, err
+	}
 
-	tracked := &trackedCommand{cmd: cmd, secretPath: secretPath}
+	tracked := &trackedCommand{cmd: cmd, secretPath: secretPath, pidPath: spec.PIDPath}
 	r.mu.Lock()
 	r.commands[spec.ID] = tracked
 	r.mu.Unlock()
@@ -81,6 +103,7 @@ func (r *QEMURunner) Start(ctx context.Context, spec session.Spec) (session.RunH
 			_ = logFile.Close()
 		}
 		_ = os.Remove(secretPath)
+		_ = removePIDFile(spec.PIDPath)
 		r.mu.Lock()
 		intentional := tracked.intentional
 		if r.commands[spec.ID] == tracked {
@@ -113,9 +136,13 @@ func (r *QEMURunner) StopSession(_ context.Context, meta session.Metadata) error
 	r.mu.Unlock()
 
 	if tracked != nil && tracked.cmd != nil && tracked.cmd.Process != nil {
-		return killProcessTree(tracked.cmd.Process.Pid)
+		pidPath := meta.PIDPath
+		if pidPath == "" {
+			pidPath = tracked.pidPath
+		}
+		return errors.Join(killProcessTree(tracked.cmd.Process.Pid), removePIDFile(pidPath))
 	}
-	if meta.PID == 0 {
+	if meta.PID == 0 && meta.PIDPath == "" {
 		return nil
 	}
 	return r.stopPersistedPID(meta)
@@ -169,17 +196,28 @@ func BuildQEMUArgs(spec session.Spec, secretPath string) ([]string, error) {
 }
 
 func (r *QEMURunner) stopPersistedPID(meta session.Metadata) error {
-	cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(meta.PID), "cmdline"))
+	pid := meta.PID
+	if pid == 0 {
+		var err error
+		pid, err = readPIDFile(meta.PIDPath)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
 	if os.IsNotExist(err) {
-		return nil
+		return removePIDFile(meta.PIDPath)
 	}
 	if err != nil {
 		return err
 	}
 	if !CmdlineMatchesSession(r.QEMUPath, cmdline, meta.ID) {
-		return fmt.Errorf("refusing to stop pid %d: cmdline does not match qemu session %s", meta.PID, meta.ID)
+		return fmt.Errorf("refusing to stop pid %d: cmdline does not match qemu session %s", pid, meta.ID)
 	}
-	return killProcessTree(meta.PID)
+	return errors.Join(killProcessTree(pid), removePIDFile(meta.PIDPath))
 }
 
 func CmdlineMatchesSession(qemuPath string, cmdline []byte, sessionID string) bool {
@@ -262,4 +300,40 @@ func openLog(path string) (*os.File, error) {
 		return nil, err
 	}
 	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+}
+
+func writePIDFile(path string, pid int) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(strconv.Itoa(pid)+"\n"), 0o600)
+}
+
+func readPIDFile(path string) (int, error) {
+	if path == "" {
+		return 0, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		return 0, fmt.Errorf("read pidfile %s: %w", path, err)
+	}
+	return pid, nil
+}
+
+func removePIDFile(path string) error {
+	if path == "" {
+		return nil
+	}
+	err := os.Remove(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
 }

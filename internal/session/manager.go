@@ -125,17 +125,34 @@ func (m *Manager) Create(ctx context.Context, inv inventory.HostInventory, req R
 		VNC:         VNCInfo{Host: m.config.VNCHost, Port: m.config.VNCPort, Password: vncPassword},
 		Web:         WebInfo{URL: fmt.Sprintf("%s/session/%s?token=%s", m.config.WebBase, id, webToken), Token: webToken},
 		LogPath:     filepath.Join(m.config.LogDir, id+".log"),
+		PIDPath:     filepath.Join(m.config.LogDir, id+".pid"),
 		CreatedAt:   now,
 		ExpiresAt:   now.Add(time.Duration(req.TTLSeconds) * time.Second),
+	}
+	meta := Metadata{
+		ID:        id,
+		Status:    StatusStarting,
+		CreatedAt: spec.CreatedAt,
+		ExpiresAt: spec.ExpiresAt,
+		LogPath:   spec.LogPath,
+		PIDPath:   spec.PIDPath,
+		VNC:       spec.VNC,
+		Web:       spec.Web,
+		Spec:      spec,
+	}
+	if err := m.store.Save(meta); err != nil {
+		saveErr := fmt.Errorf("save starting session metadata: %w", err)
+		return Metadata{}, m.auditCreate("session.create.failure", id, "session create failed", saveErr)
 	}
 	handle, err := m.runner.Start(ctx, spec)
 	if err != nil {
 		return Metadata{}, m.auditCreate("session.create.failure", id, "session create failed", err)
 	}
-	meta := Metadata{ID: id, Status: StatusRunning, CreatedAt: spec.CreatedAt, ExpiresAt: spec.ExpiresAt, PID: handle.PID, LogPath: spec.LogPath, VNC: spec.VNC, Web: spec.Web, Spec: spec}
+	meta.Status = StatusRunning
+	meta.PID = handle.PID
 	if err := m.store.Save(meta); err != nil {
 		saveErr := fmt.Errorf("save session metadata: %w", err)
-		if stopErr := m.runner.Stop(ctx, id); stopErr != nil {
+		if stopErr := m.stopSession(ctx, meta); stopErr != nil {
 			return Metadata{}, errors.Join(
 				saveErr,
 				fmt.Errorf("stop started session after save failure: %w", stopErr),
@@ -154,7 +171,7 @@ func (m *Manager) Create(ctx context.Context, inv inventory.HostInventory, req R
 			"network":     string(req.Network),
 		},
 	}); err != nil {
-		return meta, err
+		return meta, nil
 	}
 	return meta, nil
 }
@@ -199,7 +216,7 @@ func (m *Manager) Expire(ctx context.Context) error {
 	now := m.config.Now()
 	var errs []error
 	for _, meta := range sessions {
-		if meta.Status == StatusRunning && !meta.ExpiresAt.After(now) {
+		if (meta.Status == StatusRunning || meta.Status == StatusStarting) && !meta.ExpiresAt.After(now) {
 			if err := m.stopSession(ctx, meta); err != nil {
 				errs = append(errs, fmt.Errorf("expire session %s: stop runner: %w", meta.ID, err))
 				continue

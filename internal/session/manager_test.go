@@ -27,7 +27,14 @@ type metadataStopRunner struct {
 
 type failingSaveStore struct {
 	session.Store
-	err error
+	err       error
+	failCall  int
+	saveCalls int
+}
+
+type recordingStore struct {
+	session.Store
+	saved []session.Metadata
 }
 
 type recordingAudit struct {
@@ -64,7 +71,16 @@ func (r *metadataStopRunner) StopSession(ctx context.Context, meta session.Metad
 }
 
 func (s *failingSaveStore) Save(meta session.Metadata) error {
+	s.saveCalls++
+	if s.failCall != 0 && s.saveCalls != s.failCall {
+		return s.Store.Save(meta)
+	}
 	return s.err
+}
+
+func (s *recordingStore) Save(meta session.Metadata) error {
+	s.saved = append(s.saved, meta)
+	return s.Store.Save(meta)
 }
 
 func TestManagerCreateDefaultsReadOnlyAndGeneratesCredentials(t *testing.T) {
@@ -128,6 +144,43 @@ func TestManagerExpireStopsExpiredSessions(t *testing.T) {
 	}
 }
 
+func TestManagerExpireStopsExpiredStartingSessions(t *testing.T) {
+	store := session.NewFileStore(t.TempDir())
+	runner := &metadataStopRunner{}
+	audits := &recordingAudit{}
+	manager := session.NewManager(store, runner, session.ManagerConfig{Now: fixedNow, Audit: audits})
+	expired := session.Metadata{
+		ID:        "sess-starting",
+		Status:    session.StatusStarting,
+		PIDPath:   "/run/open-vkvm/logs/sess-starting.pid",
+		CreatedAt: fixedNow().Add(-2 * time.Hour),
+		ExpiresAt: fixedNow().Add(-1 * time.Hour),
+	}
+	if err := store.Save(expired); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Expire(context.Background()); err != nil {
+		t.Fatalf("Expire returned error: %v", err)
+	}
+	got, err := store.Load("sess-starting")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != session.StatusExpired {
+		t.Fatalf("status = %s, want expired", got.Status)
+	}
+	if len(runner.stoppedMeta) != 1 {
+		t.Fatalf("metadata stops = %#v, want one stop", runner.stoppedMeta)
+	}
+	if runner.stoppedMeta[0].Status != session.StatusStarting || runner.stoppedMeta[0].PIDPath != expired.PIDPath {
+		t.Fatalf("metadata stop = %#v, want starting metadata with pid path", runner.stoppedMeta[0])
+	}
+	if len(audits.events) != 1 || audits.events[0].Type != "session.expire" {
+		t.Fatalf("audit events = %#v, want one session.expire", audits.events)
+	}
+}
+
 func TestManagerExpireUsesMetadataAwareStopper(t *testing.T) {
 	store := session.NewFileStore(t.TempDir())
 	runner := &metadataStopRunner{}
@@ -182,7 +235,7 @@ func TestManagerExpireReturnsStopErrorAndKeepsRunningState(t *testing.T) {
 	}
 }
 
-func TestManagerCreateReturnsAuditFailureAfterPersistingState(t *testing.T) {
+func TestManagerCreateIgnoresStartAuditFailureAfterPersistingRunningState(t *testing.T) {
 	store := session.NewFileStore(t.TempDir())
 	runner := &fakeRunner{}
 	audits := &recordingAudit{err: errors.New("audit failed")}
@@ -196,8 +249,8 @@ func TestManagerCreateReturnsAuditFailureAfterPersistingState(t *testing.T) {
 		Network:     session.NetworkUser,
 		TTLSeconds:  900,
 	})
-	if err == nil || err.Error() != "audit failed" {
-		t.Fatalf("Create error = %v, want audit failed", err)
+	if err != nil {
+		t.Fatalf("Create returned error after durable start: %v", err)
 	}
 	if meta.ID == "" {
 		t.Fatalf("Create returned empty metadata: %#v", meta)
@@ -208,6 +261,50 @@ func TestManagerCreateReturnsAuditFailureAfterPersistingState(t *testing.T) {
 	}
 	if saved.Status != session.StatusRunning {
 		t.Fatalf("saved status = %s, want running", saved.Status)
+	}
+}
+
+func TestManagerCreatePersistsStartingBeforeRunnerStartThenRunning(t *testing.T) {
+	baseStore := session.NewFileStore(t.TempDir())
+	store := &recordingStore{Store: baseStore}
+	runner := &fakeRunner{}
+	manager := session.NewManager(store, runner, session.ManagerConfig{
+		Now:              fixedNow,
+		Audit:            &recordingAudit{},
+		CheckRescueImage: checkRescueOK,
+		LogDir:           "/tmp/open-vkvm-logs",
+	})
+	inv := inventory.HostInventory{KVMAvailable: true, QEMUPath: "/usr/bin/qemu-system-x86_64", Disks: []inventory.Disk{{Path: "/dev/sdb", Type: "disk"}}}
+
+	meta, err := manager.Create(context.Background(), inv, session.Request{
+		RescueImage: "/tmp/rescue.iso",
+		Disks:       []session.DiskRequest{{Path: "/dev/sdb"}},
+		Console:     session.ConsoleBoth,
+		Network:     session.NetworkUser,
+		TTLSeconds:  900,
+	})
+	if err != nil {
+		t.Fatalf("Create returned error: %v", err)
+	}
+	if len(store.saved) < 2 {
+		t.Fatalf("saved metadata = %#v, want starting and running saves", store.saved)
+	}
+	starting := store.saved[0]
+	if starting.Status != session.StatusStarting {
+		t.Fatalf("first saved status = %s, want starting", starting.Status)
+	}
+	if starting.PID != 0 {
+		t.Fatalf("starting PID = %d, want 0", starting.PID)
+	}
+	if starting.PIDPath == "" || starting.Spec.PIDPath != starting.PIDPath {
+		t.Fatalf("starting PIDPath = metadata %q spec %q, want both populated", starting.PIDPath, starting.Spec.PIDPath)
+	}
+	running := store.saved[len(store.saved)-1]
+	if running.Status != session.StatusRunning || running.PID != 42 {
+		t.Fatalf("last saved metadata = %#v, want running pid 42", running)
+	}
+	if meta.Status != session.StatusRunning || meta.PIDPath == "" {
+		t.Fatalf("returned metadata = %#v, want running with pid path", meta)
 	}
 }
 
@@ -272,7 +369,7 @@ func TestManagerCreateAuditsRunnerStartFailure(t *testing.T) {
 
 func TestManagerCreateReturnsSaveAndStopFailures(t *testing.T) {
 	baseStore := session.NewFileStore(t.TempDir())
-	store := &failingSaveStore{Store: baseStore, err: errors.New("save failed")}
+	store := &failingSaveStore{Store: baseStore, err: errors.New("save failed"), failCall: 2}
 	runner := &fakeRunner{stopErr: errors.New("stop failed")}
 	manager := session.NewManager(store, runner, session.ManagerConfig{Now: fixedNow, CheckRescueImage: checkRescueOK})
 	inv := inventory.HostInventory{KVMAvailable: true, QEMUPath: "/usr/bin/qemu-system-x86_64", Disks: []inventory.Disk{{Path: "/dev/sdb", Type: "disk"}}}
@@ -295,6 +392,28 @@ func TestManagerCreateReturnsSaveAndStopFailures(t *testing.T) {
 	}
 	if len(runner.stopped) != 1 {
 		t.Fatalf("runner stopped = %#v, want one cleanup stop", runner.stopped)
+	}
+}
+
+func TestManagerCreateReturnsStartingSaveFailureWithoutStartingRunner(t *testing.T) {
+	baseStore := session.NewFileStore(t.TempDir())
+	store := &failingSaveStore{Store: baseStore, err: errors.New("save starting failed"), failCall: 1}
+	runner := &fakeRunner{}
+	manager := session.NewManager(store, runner, session.ManagerConfig{Now: fixedNow, CheckRescueImage: checkRescueOK})
+	inv := inventory.HostInventory{KVMAvailable: true, QEMUPath: "/usr/bin/qemu-system-x86_64", Disks: []inventory.Disk{{Path: "/dev/sdb", Type: "disk"}}}
+
+	_, err := manager.Create(context.Background(), inv, session.Request{
+		RescueImage: "/tmp/rescue.iso",
+		Disks:       []session.DiskRequest{{Path: "/dev/sdb"}},
+		Console:     session.ConsoleBoth,
+		Network:     session.NetworkUser,
+		TTLSeconds:  900,
+	})
+	if !errors.Is(err, store.err) {
+		t.Fatalf("Create error = %v, want starting save failure", err)
+	}
+	if len(runner.started) != 0 {
+		t.Fatalf("runner started = %#v, want no start after starting save failure", runner.started)
 	}
 }
 

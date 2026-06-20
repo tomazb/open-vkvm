@@ -48,6 +48,7 @@ type Spec struct {
 	VNC         VNCInfo         `json:"vnc"`
 	Web         WebInfo         `json:"web"`
 	LogPath     string          `json:"logPath"`
+	PIDPath     string          `json:"pidPath,omitempty"`
 	CreatedAt   time.Time       `json:"createdAt"`
 	ExpiresAt   time.Time       `json:"expiresAt"`
 }
@@ -69,6 +70,7 @@ type Metadata struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 	PID       int       `json:"pid,omitempty"`
 	LogPath   string    `json:"logPath,omitempty"`
+	PIDPath   string    `json:"pidPath,omitempty"`
 	VNC       VNCInfo   `json:"vnc"`
 	Web       WebInfo   `json:"web"`
 	Spec      Spec      `json:"spec"`

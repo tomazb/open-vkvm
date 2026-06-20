@@ -101,17 +101,6 @@ func (s *Service) handleSessions(w http.ResponseWriter, r *http.Request) {
 
 	meta, err := s.sessions.Create(r.Context(), inv, req.Request)
 	if err != nil {
-		if auditErr := s.audit.Write(audit.Event{
-			Time:    s.now(),
-			Type:    "session.create.failure",
-			Message: "session create failed",
-			Fields: map[string]string{
-				"reason": err.Error(),
-			},
-		}); auditErr != nil {
-			writeError(w, http.StatusInternalServerError, auditErr.Error())
-			return
-		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

@@ -7,12 +7,17 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/open-vkvm/open-vkvm/internal/agent"
 	"github.com/open-vkvm/open-vkvm/internal/api"
 	"github.com/open-vkvm/open-vkvm/internal/audit"
 	"github.com/open-vkvm/open-vkvm/internal/inventory"
+	"github.com/open-vkvm/open-vkvm/internal/runner"
 	"github.com/open-vkvm/open-vkvm/internal/session"
 )
 
@@ -86,7 +91,7 @@ func TestServiceCreatesSession(t *testing.T) {
 	}
 }
 
-func TestServiceAuditsCreateFailure(t *testing.T) {
+func TestServiceDoesNotAuditCreateFailure(t *testing.T) {
 	audits := &recordingAudit{}
 	manager := &fakeManager{err: errors.New("rejected")}
 	svc := agent.NewServiceWithOptions(fakeInventory{inv: inventory.HostInventory{}}, manager, agent.ServiceOptions{Audit: audits})
@@ -102,8 +107,49 @@ func TestServiceAuditsCreateFailure(t *testing.T) {
 	if !hasAuditType(audits.events, "inventory.read") {
 		t.Fatalf("audit events = %#v, want inventory.read", audits.events)
 	}
-	if !hasAuditType(audits.events, "session.create.failure") {
-		t.Fatalf("audit events = %#v, want session.create.failure", audits.events)
+	if hasAuditType(audits.events, "session.create.failure") {
+		t.Fatalf("audit events = %#v, want no service-level session.create.failure", audits.events)
+	}
+}
+
+func TestServiceCreateRequestContextDoesNotOwnStartedQEMU(t *testing.T) {
+	tmp := t.TempDir()
+	qemuPath := filepath.Join(tmp, "fake-qemu")
+	if err := os.WriteFile(qemuPath, []byte("#!/bin/sh\nsleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rescuePath := filepath.Join(tmp, "rescue.iso")
+	if err := os.WriteFile(rescuePath, []byte("rescue"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	qemu := runner.NewQEMURunner(qemuPath)
+	store := session.NewFileStore(filepath.Join(tmp, "sessions"))
+	manager := session.NewManager(store, qemu, session.ManagerConfig{
+		Audit:  &recordingAudit{},
+		LogDir: filepath.Join(tmp, "logs"),
+	})
+	svc := agent.NewService(fakeInventory{inv: inventory.HostInventory{KVMAvailable: true}}, manager)
+	body, _ := json.Marshal(api.CreateSessionRequest{Request: session.Request{RescueImage: rescuePath, TTLSeconds: 60}})
+	req := httptest.NewRequest(http.MethodPost, "/v1/sessions", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+
+	svc.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201, body %s", rec.Code, rec.Body.String())
+	}
+	var resp api.SessionResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = manager.Stop(context.Background(), resp.Session.ID)
+	})
+
+	time.Sleep(150 * time.Millisecond)
+	if err := syscall.Kill(resp.Session.PID, 0); err != nil {
+		t.Fatalf("started qemu pid %d is not alive after HTTP response returned: %v", resp.Session.PID, err)
 	}
 }
 
