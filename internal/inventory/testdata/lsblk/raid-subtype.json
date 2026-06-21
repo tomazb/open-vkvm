@@ -1,0 +1,32 @@
+{
+  "blockdevices": [
+    {
+      "name": "sdc",
+      "path": "/dev/sdc",
+      "type": "disk",
+      "size": 10737418240,
+      "ro": false,
+      "rm": false,
+      "children": [
+        {
+          "name": "sdc1",
+          "path": "/dev/sdc1",
+          "type": "part",
+          "size": 10736369664,
+          "ro": false,
+          "rm": false,
+          "children": [
+            {
+              "name": "md0",
+              "path": "/dev/md0",
+              "type": "raid1",
+              "size": 10736369664,
+              "ro": false,
+              "rm": false
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

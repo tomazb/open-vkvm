@@ -1,0 +1,22 @@
+{
+  "blockdevices": [
+    {
+      "name": "sdb",
+      "path": "/dev/sdb",
+      "type": "disk",
+      "size": 10737418240,
+      "ro": false,
+      "rm": false,
+      "children": [
+        {
+          "name": "sdb1",
+          "path": "/dev/sdb1",
+          "type": "part",
+          "size": 10736369664,
+          "ro": false,
+          "rm": false
+        }
+      ]
+    }
+  ]
+}

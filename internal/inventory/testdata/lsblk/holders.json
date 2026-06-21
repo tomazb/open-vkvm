@@ -1,0 +1,33 @@
+{
+  "blockdevices": [
+    {
+      "name": "nvme0n1",
+      "path": "/dev/nvme0n1",
+      "type": "disk",
+      "size": 21474836480,
+      "ro": false,
+      "rm": false,
+      "children": [
+        {
+          "name": "nvme0n1p2",
+          "path": "/dev/nvme0n1p2",
+          "type": "part",
+          "size": 21473787904,
+          "ro": false,
+          "rm": false,
+          "children": [
+            {
+              "name": "cryptroot",
+              "path": "/dev/mapper/cryptroot",
+              "type": "crypt",
+              "size": 21472739328,
+              "ro": false,
+              "rm": false,
+              "mountpoint": "/"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
